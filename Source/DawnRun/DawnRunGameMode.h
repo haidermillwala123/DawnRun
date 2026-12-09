@@ -4,7 +4,9 @@
 #include "GameFramework/GameModeBase.h"
 #include "DawnRunGameMode.generated.h"
 
-// Server-only rules for a run. Day 2 adds players, downs, revives and the run timer.
+class ADawnRunCharacter;
+
+// Server-only rules for a run: who spawns, and when the run is lost.
 UCLASS()
 class DAWNRUN_API ADawnRunGameMode : public AGameModeBase
 {
@@ -12,4 +14,15 @@ class DAWNRUN_API ADawnRunGameMode : public AGameModeBase
 
 public:
 	ADawnRunGameMode();
+
+	// Called by a character on the server whenever it goes down or is revived.
+	void OnPlayerDownedChanged(ADawnRunCharacter* Character);
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun")
+	float RestartDelaySeconds = 5.f;
+
+private:
+	void RestartRun();
+
+	FTimerHandle RestartTimer;
 };
