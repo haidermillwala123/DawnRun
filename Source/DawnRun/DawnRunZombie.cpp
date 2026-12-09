@@ -26,6 +26,10 @@ namespace
 		{
 		case EZombieType::Runner:   return { 50.f, 470.f, 7.f, 0.9f, FLinearColor(0.20f, 0.08f, 0.06f), 0.92f };
 		case EZombieType::Screamer: return { 60.f, 260.f, 5.f, 1.2f, FLinearColor(0.35f, 0.30f, 0.12f), 1.0f };
+		// Brute: 600 hp, slow, charges; body shots 25%, back weak spot 3x (GAME_DESIGN section 7).
+		case EZombieType::Brute:    return { 600.f, 140.f, 25.f, 1.6f, FLinearColor(0.30f, 0.10f, 0.12f), 1.45f };
+		// Subject Seven: health is set by the GameMode (30x Walker x difficulty).
+		case EZombieType::Boss:     return { 2250.f, 260.f, 20.f, 1.5f, FLinearColor(0.42f, 0.40f, 0.46f), 2.4f };
 		default:                    return { 75.f, 170.f, 10.f, 1.3f, FLinearColor(0.12f, 0.16f, 0.11f), 1.0f };
 		}
 	}
@@ -93,7 +97,8 @@ void ADawnRunZombie::InitType(EZombieType InType)
 	MaxHealth = S.Health;
 	AttackDamage = S.Damage;
 	AttackInterval = S.Interval;
-	GetCharacterMovement()->MaxWalkSpeed = S.Speed * FMath::FRandRange(0.9f, 1.1f);
+	BaseSpeed = S.Speed * FMath::FRandRange(0.9f, 1.1f);
+	GetCharacterMovement()->MaxWalkSpeed = BaseSpeed;
 	ApplyLook();
 }
 
@@ -122,6 +127,12 @@ ADawnRunCharacter* ADawnRunZombie::PickTarget() const
 	return Best;
 }
 
+float ADawnRunZombie::ZombieDamageScale() const
+{
+	const ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>();
+	return GM ? GM->GetZombieDamageScale() : 1.f;
+}
+
 void ADawnRunZombie::Think()
 {
 	if (bDead) { return; }
@@ -131,6 +142,21 @@ void ADawnRunZombie::Think()
 	if (!Target || !AI) { return; }
 
 	const float Dist = FVector::Dist(Target->GetActorLocation(), GetActorLocation());
+	const float Now = GetWorld()->GetTimeSeconds();
+
+	// Brute charge: a short burst of speed when it gets in range.
+	if (Type == EZombieType::Brute)
+	{
+		if (Dist < 900.f && Dist > 300.f && Now >= NextChargeTime)
+		{
+			NextChargeTime = Now + 7.f;
+			GetCharacterMovement()->MaxWalkSpeed = 620.f;
+		}
+		else if (Now > NextChargeTime - 5.8f)
+		{
+			GetCharacterMovement()->MaxWalkSpeed = BaseSpeed;
+		}
+	}
 
 	if (Type == EZombieType::Screamer && !bScreamed && Dist < ScreamRange)
 	{
@@ -141,12 +167,11 @@ void ADawnRunZombie::Think()
 	if (Dist <= AttackRange)
 	{
 		AI->StopMovement();
-		const float Now = GetWorld()->GetTimeSeconds();
 		if (Now - LastAttackTime >= AttackInterval && !Target->IsDowned())
 		{
 			LastAttackTime = Now;
 			FDamageEvent Event;
-			Target->TakeDamage(AttackDamage, Event, AI, this);
+			Target->TakeDamage(AttackDamage * ZombieDamageScale(), Event, AI, this);
 			MulticastAttack();
 		}
 		return;
@@ -166,6 +191,7 @@ float ADawnRunZombie::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 	}
 
 	bool bHeadshot = false;
+	bool bBack = false;
 	FVector HitDir = GetActorForwardVector() * -1.f;
 	if (DamageEvent.IsOfType(FPointDamageEvent::ClassID))
 	{
@@ -173,10 +199,12 @@ float ADawnRunZombie::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 		const float HeadZ = GetActorLocation().Z + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 30.f * GetActorScale3D().Z;
 		bHeadshot = Point.HitInfo.ImpactPoint.Z >= HeadZ;
 		HitDir = Point.ShotDirection;
+		// The shot travels the way the zombie faces = it hit the back.
+		bBack = FVector::DotProduct(FVector(Point.ShotDirection).GetSafeNormal2D(), GetActorForwardVector().GetSafeNormal2D()) > 0.4f;
 	}
 
 	const bool bMarked = MarkedUntil > GetWorld()->GetTimeSeconds();
-	const float Applied = DamageAmount * (bHeadshot ? HeadshotMultiplier : 1.f) * (bMarked ? 1.5f : 1.f);
+	const float Applied = DamageAmount * DamageScale(DamageEvent.IsOfType(FRadialDamageEvent::ClassID), bHeadshot, bBack, EventInstigator) * (bMarked ? 1.5f : 1.f);
 	Health -= Applied;
 	bLastHitHeadshot = bHeadshot;
 
@@ -187,6 +215,16 @@ float ADawnRunZombie::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 		Die(EventInstigator, HitDir, bHeadshot);
 	}
 	return Applied;
+}
+
+float ADawnRunZombie::DamageScale(bool bRadial, bool bHeadshot, bool bBack, AController*)
+{
+	if (Type == EZombieType::Brute)
+	{
+		if (bRadial) { return 1.f; }
+		return bBack ? 3.f : 0.25f;
+	}
+	return bHeadshot ? HeadshotMultiplier : 1.f;
 }
 
 void ADawnRunZombie::Die(AController* Killer, const FVector& HitDir, bool bHeadshot)

@@ -7,11 +7,15 @@
 
 class ADawnRunCharacter;
 class ADawnRunZombie;
+class ADawnRunBoss;
+class ADawnRunHeli;
 class ADawnRunMarker;
 class ADawnRunGameState;
+class UDawnRunAI;
 
-// Server-only rules for a run: the objective chain, the sunrise clock, the zombie director, pickups,
-// and win/lose. Every random choice (keycard spot, spawn points, zombie mix) is rolled per run.
+// Server-only rules for a run: the M1-M5 mission chain (two random versions each), safe rooms, the
+// sunrise clock, difficulty, the zombie director, pickups, cutscene pauses and win/lose.
+// Every random choice (versions, keycard spot, lab, blocked route, spawn points, zombie mix) is rolled per run.
 UCLASS()
 class DAWNRUN_API ADawnRunGameMode : public AGameModeBase
 {
@@ -20,6 +24,9 @@ class DAWNRUN_API ADawnRunGameMode : public AGameModeBase
 public:
 	ADawnRunGameMode();
 
+	virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
+	virtual void PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage) override;
+	virtual FString InitNewPlayer(APlayerController* NewPlayerController, const FUniqueNetIdRepl& UniqueId, const FString& Options, const FString& Portal) override;
 	virtual void StartPlay() override;
 	virtual APawn* SpawnDefaultPawnFor_Implementation(AController* NewPlayer, AActor* StartSpot) override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -31,22 +38,36 @@ public:
 	bool OnCurePicked(ADawnRunCharacter* Player);
 	void OnCurePassed(ADawnRunCharacter* NewCarrier);
 	void OnPlayerDied(ADawnRunCharacter* Player);
+	void OnSkipVote(ADawnRunCharacter* Player);
+	void OnAskVale(ADawnRunCharacter* Player, const FString& Question);
+
+	// Subject Seven.
+	void OnBossPhase(uint8 Phase);
+	void OnBossArmorBroken();
+	void SetBossHealth(float Pct, uint8 Phase);
+	void BossSummon(const FVector& Where, int32 Count);
+	// M4 elevator route: "The Last Elevator" burst.
+	void OnLiftHalfway(const FVector& Hatch);
+
+	float GetZombieDamageScale() const { return GetDifficultyInfo(Difficulty).ZombieDamage; }
+	// How many times a player can be revived before the next down kills them (-1 = unlimited).
+	int32 RevivesAllowed() const { return GetDifficultyInfo(Difficulty).RevivesBeforeDeath; }
+	bool IsFriendlyFireOn() const { return bFriendlyFire; }
+
+	void PushAlert(const FString& Text);
+	// Dr. Vale's radio subtitle.
+	void ValeSay(const FString& Text);
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Run")
 	float CureDropSeconds = 25.f;
 
-	bool IsFriendlyFireOn() const { return bFriendlyFire; }
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Run")
+	float RestartDelaySeconds = 20.f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Run")
-	float RunSeconds = 600.f;
+	float SafeRoomSeconds = 25.f;
 
-	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Run")
-	float HoldSeconds = 75.f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Run")
-	float RestartDelaySeconds = 8.f;
-
-	// Hard cap from the Mac soak-test budget (GAME_DESIGN day-3 gate).
+	// Hard cap from the Mac soak-test budget (GAME_DESIGN day-3 gate), scaled by difficulty.
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Director")
 	int32 MaxZombiesAlive = 30;
 
@@ -59,28 +80,72 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun")
 	bool bFriendlyFire = false;
 
-private:
 	ADawnRunGameState* RunState() const;
-	TArray<ADawnRunMarker*> Markers(EMarkerKind Type) const;
 	void GetPlayers(TArray<ADawnRunCharacter*>& Out) const;
 
+private:
+	TArray<ADawnRunMarker*> Markers(EMarkerKind Type) const;
+	ADawnRunMarker* RollMarker(EMarkerKind Type) const;
+	ADawnRunMarker* NearestMarker(EMarkerKind Type, const FVector& To) const;
+	FVector SquadCentre() const;
+
 	void SetPhase(ERunPhase NewPhase);
-	void PushAlert(const FString& Text);
+	void RefreshObjective();
+	void TickMission(float DeltaSeconds, const TArray<ADawnRunCharacter*>& Players);
+	void TickDev(float DeltaSeconds, const TArray<ADawnRunCharacter*>& Players);
 	void EndRun(bool bWon, const FString& Why);
 	void RestartRun();
+	void PlayCutscene(FName Id, float Seconds);
+	bool IsCutscenePlaying() const;
+	int32 CountInZone(const ADawnRunMarker* Zone, const TArray<ADawnRunCharacter*>& Players) const;
 
 	void TickDirector(float DeltaSeconds);
 	float CurrentSpawnInterval() const;
 	EZombieType RollZombieType() const;
-	bool SpawnZombie(const FVector& Near, bool bAnySpot);
+	ADawnRunZombie* SpawnZombie(const FVector& Near, EZombieType Type);
 	void RefillPickups();
 	void TryRespawn(TWeakObjectPtr<ADawnRunCharacter> Player);
 	ADawnRunCharacter* CureCarrier() const;
+	int32 CountAlive(EZombieType* OnlyType = nullptr) const;
 
-	TWeakObjectPtr<ADawnRunMarker> HoldZone;
-	TWeakObjectPtr<ADawnRunMarker> ExitZone;
+	EDifficulty Difficulty = EDifficulty::Normal;
+	TMap<TWeakObjectPtr<AController>, EHero> WantedHeroes;
+
+	// Rolled per run.
+	uint8 Versions[5] = { 0, 0, 0, 0, 0 };
+	bool bStairsBlocked = false;
+	TWeakObjectPtr<ADawnRunMarker> Wreck, Doors, KeySpot, Lab, PowerSwitch, Roof, Helipad, BossSpot;
+
+	TWeakObjectPtr<ADawnRunZombie> Dorsey;
+	TWeakObjectPtr<ADawnRunBoss> Boss;
+	TWeakObjectPtr<ADawnRunHeli> Heli;
+	TArray<TWeakObjectPtr<AActor>> Vents;
+	TSet<TWeakObjectPtr<ADawnRunCharacter>> SkipVoters;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UDawnRunAI> AI;
+
+	float PhaseTime = 0.f;
+	float PowerProgress = 0.f;
 	float SpawnAccumulator = 0.f;
 	float PickupAccumulator = 0.f;
 	float RunTime = 0.f;
+	float LogTimer = 0.f;
+	bool bIntroPlayed = false;
+	bool bLiftBurstDone = false;
+	bool bRunStarted = false;
+	int32 Downs = 0;
+	int32 Revives = 0;
+	int32 KillsByHero[4] = { 0, 0, 0, 0 };
+	int32 DownsByHero[4] = { 0, 0, 0, 0 };
+	// Horde plan (AI2 or the rules fallback): weights for Walker, Runner, Screamer, Brute, and a spawn-rate scale.
+	float Mix[4] = { 1.f, 0.35f, 0.12f, 0.03f };
+	float Intensity = 1.f;
 	FTimerHandle RestartTimer;
+
+	// Dev auto-run state (members, so ServerTravel resets them).
+	bool bDevDropped = false;
+	float DevExerciseTimer = 0.f;
+
+	friend class UDawnRunAI;
 };

@@ -97,6 +97,8 @@ void ADawnRunCharacter::BuildInput()
 	ShoveAction = NewObject<UInputAction>(this, TEXT("IA_Shove"));
 	CurePulseAction = NewObject<UInputAction>(this, TEXT("IA_CurePulse"));
 	PassCureAction = NewObject<UInputAction>(this, TEXT("IA_PassCure"));
+	SkipAction = NewObject<UInputAction>(this, TEXT("IA_Skip"));
+	AskAction = NewObject<UInputAction>(this, TEXT("IA_AskVale"));
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Default"));
 
@@ -126,6 +128,8 @@ void ADawnRunCharacter::BuildInput()
 	MappingContext->MapKey(ShoveAction, EKeys::RightMouseButton);
 	MappingContext->MapKey(CurePulseAction, EKeys::G);
 	MappingContext->MapKey(PassCureAction, EKeys::T);
+	MappingContext->MapKey(SkipAction, EKeys::Enter);
+	MappingContext->MapKey(AskAction, EKeys::H);
 }
 
 void ADawnRunCharacter::NotifyControllerChanged()
@@ -163,6 +167,8 @@ void ADawnRunCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	Input->BindAction(PassCureAction, ETriggerEvent::Started, this, &ADawnRunCharacter::PassCurePressed);
 	Input->BindAction(InteractAction, ETriggerEvent::Started, this, &ADawnRunCharacter::InteractPressed);
 	Input->BindAction(InteractAction, ETriggerEvent::Completed, this, &ADawnRunCharacter::InteractReleased);
+	Input->BindAction(SkipAction, ETriggerEvent::Started, this, &ADawnRunCharacter::SkipPressed);
+	Input->BindAction(AskAction, ETriggerEvent::Started, this, &ADawnRunCharacter::AskValePressed);
 }
 
 void ADawnRunCharacter::Move(const FInputActionValue& Value)
@@ -352,6 +358,8 @@ void ADawnRunCharacter::SetDowned(bool bNewDowned)
 		// Not revived in time = dead until the squad brings you back (GAME_DESIGN section 5).
 		BleedOutTime = ServerNow() + BleedOutSeconds;
 		GetWorldTimerManager().SetTimer(BleedTimer, this, &ADawnRunCharacter::BleedOut, BleedOutSeconds, false);
+		bInteracting = false;
+		++DownCount;
 	}
 	else
 	{
@@ -362,6 +370,9 @@ void ADawnRunCharacter::SetDowned(bool bNewDowned)
 	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>())
 	{
 		GM->OnPlayerDownedChanged(this);
+		// Out of revives on this difficulty: this down is fatal.
+		const int32 Allowed = GM->RevivesAllowed();
+		if (bDowned && Allowed >= 0 && DownCount > Allowed) { BleedOut(); }
 	}
 }
 
@@ -405,6 +416,8 @@ void ADawnRunCharacter::ServerStartRevive_Implementation()
 {
 	if (IsOut() || ReviveTarget.IsValid()) { return; }
 	ADawnRunCharacter* Target = FindReviveTarget();
+	// Nobody to revive: F works switches instead.
+	bInteracting = Target == nullptr;
 	if (!Target) { return; }
 
 	ReviveTarget = Target;
@@ -414,6 +427,7 @@ void ADawnRunCharacter::ServerStartRevive_Implementation()
 
 void ADawnRunCharacter::ServerStopRevive_Implementation()
 {
+	bInteracting = false;
 	CancelRevive();
 }
 

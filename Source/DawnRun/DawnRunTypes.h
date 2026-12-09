@@ -9,8 +9,17 @@ enum class EMarkerKind : uint8
 	ZombieSpawn,
 	KeycardSpot,
 	PickupSpot,
-	HoldZone,
-	Extraction,
+	HoldZone,        // M3: Lab B3 (one rolled per run)
+	Extraction,      // unused since v6 missions; kept so old maps load
+	CrashSite,       // M1 version A: defend the wreck
+	HospitalDoors,   // M1 version B: fight to the doors
+	PowerSwitch,     // M3 version B: restore power first
+	RoofGoal,        // M4: the carrier reaches the roof here
+	Helipad,         // M5: escape zone once Subject Seven is dead
+	BlockStairs,     // M4: blocker spot when the stairwell route is closed
+	BlockElevator,   // M4: blocker spot when the elevator route is closed
+	BossSpawn,       // M5
+	SafeDrop,        // safe rooms: one ammo + one medkit
 };
 
 UENUM(BlueprintType)
@@ -19,6 +28,8 @@ enum class EZombieType : uint8
 	Walker,
 	Runner,
 	Screamer,
+	Brute,
+	Boss,        // Subject Seven (ADawnRunBoss)
 };
 
 UENUM(BlueprintType)
@@ -72,9 +83,43 @@ inline const FHeroInfo& GetHeroInfo(EHero Hero)
 UENUM(BlueprintType)
 enum class ERunPhase : uint8
 {
-	FindKeycard,
-	HoldLab,
-	Extract,
+	CrashSite,   // M1
+	Keycard,     // M2
+	SafeRoom1,
+	Lab,         // M3
+	Roof,        // M4
+	SafeRoom2,
+	Boss,        // M5
+	Escape,      // M5: boss dead, get to the helicopter
 	Won,
 	Lost,
 };
+
+UENUM(BlueprintType)
+enum class EDifficulty : uint8
+{
+	Easy,
+	Normal,
+	Hard,
+};
+
+// GAME_DESIGN section 12.
+struct FDifficultyInfo
+{
+	const TCHAR* Name;
+	float ClockSeconds;
+	float CapScale;
+	float ZombieDamage;
+	float BossHealth;
+	int32 RevivesBeforeDeath;   // -1 = unlimited
+};
+
+inline const FDifficultyInfo& GetDifficultyInfo(EDifficulty D)
+{
+	static const FDifficultyInfo Infos[] = {
+		{ TEXT("EASY"),   1200.f, 0.7f, 0.7f, 0.7f, -1 },
+		{ TEXT("NORMAL"),  900.f, 1.0f, 1.0f, 1.0f,  2 },
+		{ TEXT("HARD"),    720.f, 1.0f, 1.4f, 1.5f,  1 },
+	};
+	return Infos[FMath::Clamp(int32(D), 0, 2)];
+}

@@ -2,6 +2,8 @@
 
 #include "DawnRunCharacter.h"
 #include "DawnRunGameState.h"
+#include "DawnRunUI.h"
+#include "Engine/Texture2D.h"
 #include "DawnRunZombie.h"
 #include "EngineUtils.h"
 #include "Engine/Canvas.h"
@@ -22,6 +24,101 @@ void ADawnRunHUD::Text(const FString& S, float X, float Y, const FLinearColor& C
 	float W = 0.f, H = 0.f;
 	GetTextSize(S, W, H, Font, Scale);
 	DrawText(S, Color, bCenter ? X - W * 0.5f : X, Y, Font, Scale);
+}
+
+namespace
+{
+	TArray<FString> Wrap(const FString& S, int32 MaxChars)
+	{
+		TArray<FString> Out, Words;
+		S.ParseIntoArray(Words, TEXT(" "));
+		FString Line;
+		for (const FString& Word : Words)
+		{
+			if (!Line.IsEmpty() && Line.Len() + 1 + Word.Len() > MaxChars) { Out.Add(Line); Line.Reset(); }
+			Line += (Line.IsEmpty() ? TEXT("") : TEXT(" ")) + Word;
+		}
+		if (!Line.IsEmpty()) { Out.Add(Line); }
+		return Out;
+	}
+}
+
+void ADawnRunHUD::Bar(float CX, float Y, float Width, float Pct, const FLinearColor& Color, const FString& Label)
+{
+	DrawRect(FLinearColor(0, 0, 0, 0.5f), CX - Width * 0.5f - 4.f, Y - 4.f, Width + 8.f, 34.f);
+	DrawRect(FLinearColor(1, 1, 1, 0.15f), CX - Width * 0.5f, Y, Width, 8.f);
+	DrawRect(Color, CX - Width * 0.5f, Y, Width * FMath::Clamp(Pct, 0.f, 1.f), 8.f);
+	Text(FString::Printf(TEXT("%s  %d%%"), *Label, FMath::RoundToInt(Pct * 100.f)), CX, Y + 10.f, Color, 0.85f, true);
+}
+
+void ADawnRunHUD::Diamond(const FVector& World, const FString& Label, const FLinearColor& Color, float W, float H)
+{
+	const APawn* Me = GetOwningPawn();
+	if (!Me) { return; }
+	const FVector ToTarget = World - Me->GetActorLocation();
+	const FVector Screen = Project(World);
+	const bool bBehind = FVector::DotProduct(ToTarget, Me->GetControlRotation().Vector()) < 0.f;
+	float SX = Screen.X, SY = Screen.Y;
+	if (bBehind) { SX = W - SX; SY = H - 60.f; }
+	SX = FMath::Clamp(SX, 40.f, W - 40.f);
+	SY = FMath::Clamp(SY, 160.f, H - 60.f);
+	const float D = 9.f;
+	DrawLine(SX, SY - D, SX + D, SY, Color, 2.f);
+	DrawLine(SX + D, SY, SX, SY + D, Color, 2.f);
+	DrawLine(SX, SY + D, SX - D, SY, Color, 2.f);
+	DrawLine(SX - D, SY, SX, SY - D, Color, 2.f);
+	Text(FString::Printf(TEXT("%s  %dm"), *Label, FMath::RoundToInt(ToTarget.Size() / 100.f)), SX, SY + 14.f, Color, 0.85f, true);
+}
+
+bool ADawnRunHUD::DrawCards(ADawnRunGameState* GS, float W, float H)
+{
+	const float CX = W * 0.5f;
+	const float SNow = GS->GetServerWorldTimeSeconds();
+
+	// Cutscene: a text card over the key art, with the skip vote.
+	if (!GS->CutsceneId.IsNone() && SNow < GS->CutsceneEnd)
+	{
+		if (UTexture2D* Art = DawnRunUI::KeyArt())
+		{
+			// Fill the screen, keeping 16:9.
+			const float S = FMath::Max(W / 1920.f, H / 1080.f);
+			DrawTextureSimple(Art, (W - 1920.f * S) * 0.5f, (H - 1080.f * S) * 0.5f, S);
+		}
+		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.62f), 0, 0, W, H);
+		FString Title, Body;
+		DawnRunUI::CutsceneText(GS->CutsceneId, Title, Body);
+		Text(Title, CX, H * 0.3f, Amber, 2.6f, true);
+		TArray<FString> Lines;
+		Body.ParseIntoArrayLines(Lines);
+		for (int32 i = 0; i < Lines.Num(); ++i) { Text(Lines[i], CX, H * 0.3f + 90.f + i * 34.f, OffWhite, 1.3f, true); }
+		if (!GS->IsRunOver())
+		{
+			const int32 Players = GS->PlayerArray.Num();
+			Text(FString::Printf(TEXT("ENTER  VOTE TO SKIP  (%d/%d)     THE DAWN CLOCK IS PAUSED"), GS->SkipVotes, Players), CX, H - 70.f, FLinearColor(1, 1, 1, 0.55f), 0.9f, true);
+		}
+		return true;
+	}
+
+	// End of run: result, score, the news report and awards.
+	if (GS->IsRunOver())
+	{
+		const bool bWon = GS->Phase == ERunPhase::Won;
+		const float CY = H * 0.22f;
+		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.8f), 0, 0, W, H);
+		Text(bWon ? TEXT("EXTRACTED") : TEXT("RUN LOST"), CX, CY, bWon ? Amber : Danger, 3.f, true);
+		Text(GS->ResultText, CX, CY + 80.f, OffWhite, 1.3f, true);
+		Text(bWon ? FString::Printf(TEXT("SCORE  %d     ZOMBIES KILLED  %d"), GS->Score, GS->Kills) : FString::Printf(TEXT("ZOMBIES KILLED  %d"), GS->Kills), CX, CY + 120.f, OffWhite, 1.1f, true);
+		float Y = CY + 180.f;
+		Text(TEXT("BREAKING NEWS"), CX, Y, Danger, 1.2f, true);
+		Y += 36.f;
+		for (const FString& L : Wrap(GS->NewsReport, 90)) { Text(L, CX, Y, OffWhite, 1.f, true); Y += 26.f; }
+		Y += 20.f;
+		if (GS->Awards.Num() > 0) { Text(TEXT("AWARDS"), CX, Y, Amber, 1.1f, true); Y += 32.f; }
+		for (const FString& A : GS->Awards) { Text(A, CX, Y, OffWhite, 1.f, true); Y += 26.f; }
+		Text(TEXT("NEW RUN STARTING SOON..."), CX, H - 60.f, FLinearColor(1, 1, 1, 0.5f), 1.f, true);
+		return true;
+	}
+	return false;
 }
 
 void ADawnRunHUD::DrawHUD()
@@ -54,17 +151,7 @@ void ADawnRunHUD::DrawHUD()
 		if (Me->IsDowned()) { DrawRect(FLinearColor(0.25f, 0.f, 0.f, 0.35f), 0, 0, W, H); }
 	}
 
-	// End of run: big result card, nothing else.
-	if (GS && (GS->Phase == ERunPhase::Won || GS->Phase == ERunPhase::Lost))
-	{
-		const bool bWon = GS->Phase == ERunPhase::Won;
-		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.7f), 0, 0, W, H);
-		Text(bWon ? TEXT("EXTRACTED") : TEXT("RUN LOST"), CX, CY - 90.f, bWon ? Amber : Danger, 3.f, true);
-		Text(GS->ResultText, CX, CY, OffWhite, 1.3f, true);
-		Text(FString::Printf(TEXT("ZOMBIES KILLED  %d"), GS->Kills), CX, CY + 40.f, OffWhite, 1.1f, true);
-		Text(TEXT("NEW RUN STARTING..."), CX, CY + 90.f, FLinearColor(1, 1, 1, 0.5f), 1.f, true);
-		return;
-	}
+	if (GS && DrawCards(GS, W, H)) { return; }
 
 	// Crosshair, with a hit marker (amber hit, red kill).
 	const float Gap = 6.f, Len = 8.f;
@@ -85,38 +172,36 @@ void ADawnRunHUD::DrawHUD()
 
 	if (GS)
 	{
-		// Top centre: sunrise clock and the current objective.
+		// Top centre: sunrise clock, mission and objective.
 		const int32 Secs = FMath::CeilToInt(GS->SecondsToSunrise);
 		const bool bLate = Secs <= 60;
-		DrawRect(Dim, CX - 230.f, 14.f, 460.f, 74.f);
+		DrawRect(Dim, CX - 260.f, 14.f, 520.f, 96.f);
 		Text(FString::Printf(TEXT("SUNRISE  %d:%02d"), Secs / 60, Secs % 60), CX, 20.f, bLate ? Danger : Amber, 1.4f, true);
-		Text(GS->GetObjectiveText(), CX, 54.f, OffWhite, 1.f, true);
-		if (GS->Phase == ERunPhase::HoldLab)
+		Text(GS->GetMissionTitle(), CX, 54.f, Amber, 0.9f, true);
+		Text(GS->GetObjectiveText(), CX, 78.f, OffWhite, 1.f, true);
+
+		// Progress bar for timed beats.
+		const bool bB = GS->MissionVersion == 1;
+		FString BarLabel;
+		switch (GS->Phase)
 		{
-			DrawRect(FLinearColor(1, 1, 1, 0.15f), CX - 200.f, 94.f, 400.f, 8.f);
-			DrawRect(Amber, CX - 200.f, 94.f, 400.f * GS->HoldProgress, 8.f);
-			Text(FString::Printf(TEXT("CURE  %d%%"), FMath::RoundToInt(GS->HoldProgress * 100.f)), CX, 106.f, Amber, 0.9f, true);
+		case ERunPhase::CrashSite: if (!bB) { BarLabel = TEXT("RADIO LINK"); } break;
+		case ERunPhase::Lab:       BarLabel = (bB && !GS->bPowerOn) ? TEXT("POWER") : TEXT("COOLER SEAL"); break;
+		case ERunPhase::SafeRoom1:
+		case ERunPhase::SafeRoom2: BarLabel = TEXT("REST"); break;
+		default: break;
+		}
+		if (!BarLabel.IsEmpty()) { Bar(CX, 118.f, 400.f, GS->HoldProgress, Amber, BarLabel); }
+
+		// Subject Seven's health.
+		if (GS->Phase == ERunPhase::Boss)
+		{
+			Bar(CX, 118.f, 620.f, GS->BossHealthPct, Danger, FString::Printf(TEXT("SUBJECT SEVEN  -  PHASE %d"), GS->BossPhase));
 		}
 
 		// Objective marker: a diamond projected onto the screen (clamped to the edges when off-screen).
 		const FString Label = GS->GetObjectiveLabel();
-		if (!Label.IsEmpty() && Me)
-		{
-			const FVector World = FVector(GS->ObjectiveLocation) + FVector(0, 0, 120.f);
-			const FVector ToTarget = World - Me->GetActorLocation();
-			FVector Screen = Project(World);
-			const bool bBehind = FVector::DotProduct(ToTarget, Me->GetControlRotation().Vector()) < 0.f;
-			float SX = Screen.X, SY = Screen.Y;
-			if (bBehind) { SX = W - SX; SY = H - 60.f; }
-			SX = FMath::Clamp(SX, 40.f, W - 40.f);
-			SY = FMath::Clamp(SY, 130.f, H - 60.f);
-			const float D = 9.f;
-			DrawLine(SX, SY - D, SX + D, SY, Amber, 2.f);
-			DrawLine(SX + D, SY, SX, SY + D, Amber, 2.f);
-			DrawLine(SX, SY + D, SX - D, SY, Amber, 2.f);
-			DrawLine(SX - D, SY, SX, SY - D, Amber, 2.f);
-			Text(FString::Printf(TEXT("%s  %dm"), *Label, FMath::RoundToInt(ToTarget.Size() / 100.f)), SX, SY + 14.f, Amber, 0.85f, true);
-		}
+		if (!Label.IsEmpty() && Me) { Diamond(FVector(GS->ObjectiveLocation) + FVector(0, 0, 120.f), Label, Amber, W, H); }
 
 		const float SNow = GS->GetServerWorldTimeSeconds();
 
@@ -163,9 +248,32 @@ void ADawnRunHUD::DrawHUD()
 			Text(GS->Alert, CX, H * 0.24f, FLinearColor(Amber.R, Amber.G, Amber.B, A), 1.2f, true);
 		}
 
+		// Ask Vale map ping for 12 seconds.
+		if (Me && SNow - GS->PingTime < 12.f) { Diamond(FVector(GS->PingLocation) + FVector(0, 0, 80.f), TEXT("VALE"), FLinearColor(0.5f, 0.95f, 1.f), W, H); }
+
+		// Dr. Vale's radio subtitles.
+		const float ValeAge = SNow - GS->ValeLineTime;
+		const float SubY = H - 190.f;
+		if (GS->bValeWaiting)
+		{
+			const int32 Dots = int32(Now * 3.f) % 4;
+			Text(FString(TEXT("Vale is on the radio")) + FString::ChrN(Dots, '.'), CX, SubY, FLinearColor(0.5f, 0.95f, 1.f, 0.8f), 1.f, true);
+		}
+		else if (!GS->ValeLine.IsEmpty() && ValeAge < 8.f)
+		{
+			TArray<FString> Lines = Wrap(TEXT("VALE:  ") + GS->ValeLine, 80);
+			const float Y0 = SubY - (Lines.Num() - 1) * 24.f;
+			DrawRect(FLinearColor(0, 0, 0, 0.5f), CX - 440.f, Y0 - 6.f, 880.f, Lines.Num() * 24.f + 10.f);
+			for (int32 i = 0; i < Lines.Num(); ++i) { Text(Lines[i], CX, Y0 + i * 24.f, FLinearColor(0.5f, 0.95f, 1.f), 1.f, true); }
+		}
+
 		// Top right: kills and zombies alive.
 		Text(FString::Printf(TEXT("KILLS  %d"), GS->Kills), W - 200.f, 24.f, OffWhite, 1.f, false);
 		Text(FString::Printf(TEXT("INFECTED  %d"), GS->ZombiesAlive), W - 200.f, 48.f, FLinearColor(1, 1, 1, 0.6f), 0.9f, false);
+		Text(GetDifficultyInfo(GS->Difficulty).Name, W - 200.f, 70.f, FLinearColor(1, 1, 1, 0.45f), 0.8f, false);
+		const float AskLeft = GS->AskValeReadyTime - SNow;
+		Text(AskLeft <= 0.f ? FString(TEXT("H  ASK VALE")) : FString::Printf(TEXT("H  ASK VALE  %ds"), FMath::CeilToInt(AskLeft)),
+			W - 200.f, 92.f, AskLeft <= 0.f ? FLinearColor(0.5f, 0.95f, 1.f) : FLinearColor(1, 1, 1, 0.4f), 0.8f, false);
 	}
 
 	if (!Me) { return; }

@@ -24,6 +24,8 @@ public:
 
 	// Server: call right after spawning.
 	void InitType(EZombieType InType);
+	// Server: override the type's health (Subject Seven scales with difficulty).
+	void SetMaxHealth(float NewMax) { MaxHealth = NewMax; Health = NewMax; }
 
 	bool IsDead() const { return bDead; }
 	bool WasLastHitHeadshot() const { return bLastHitHeadshot; }
@@ -31,7 +33,7 @@ public:
 	EZombieType GetZombieType() const { return Type; }
 
 	// Server: stunned zombies stand still and do not attack.
-	void Stun(float Seconds);
+	virtual void Stun(float Seconds);
 	// Server: KITE's scan. Marked zombies take +50% damage and show through walls.
 	void Mark(float Seconds);
 	// Server: shove finisher, an instant kill.
@@ -41,7 +43,18 @@ public:
 	UPROPERTY(Replicated)
 	float MarkedUntil = -1.f;
 
+	// M2 version B: this Brute is Dorsey and drops the keycard when killed (server only).
+	bool bDropsKeycard = false;
+
 protected:
+	// Server brain, every 0.25 s.
+	virtual void Think();
+	// Damage multiplier for one hit. bBack = the shot came from behind.
+	virtual float DamageScale(bool bRadial, bool bHeadshot, bool bBack, AController* Instigator);
+	ADawnRunCharacter* PickTarget() const;
+	void Die(AController* Killer, const FVector& HitDir, bool bHeadshot);
+	float ZombieDamageScale() const;
+
 	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
 	TObjectPtr<UStaticMeshComponent> BodyMesh;
 
@@ -60,13 +73,9 @@ protected:
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastAttack();
 
-private:
-	void Think();
-	ADawnRunCharacter* PickTarget() const;
 	void ApplyLook();
 
 	FTimerHandle ThinkTimer;
-	void Die(AController* Killer, const FVector& HitDir, bool bHeadshot);
 	float Health = 75.f;
 	float MaxHealth = 75.f;
 	float StunnedUntil = -1.f;
@@ -76,4 +85,6 @@ private:
 	float LastAttackTime = -100.f;
 	bool bDead = false;
 	bool bScreamed = false;
+	float NextChargeTime = 0.f;
+	float BaseSpeed = 170.f;
 };

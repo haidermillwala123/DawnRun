@@ -42,6 +42,8 @@ public:
 	float GetShoveCharges() const { return ShoveCharges; }
 	bool WasLastHitHeadshot() const { return bLastHitHeadshot; }
 	bool IsSolAuraActive() const;
+	// Holding F with nobody to revive (the M3 power switch).
+	bool IsInteracting() const { return bInteracting; }
 
 	// Server.
 	void SetHero(EHero NewHero);
@@ -227,6 +229,17 @@ protected:
 	UFUNCTION(Server, Reliable)
 	void ServerStopRevive();
 
+	// Cutscenes: vote to skip (Enter). A cutscene this player has seen before votes by itself.
+	UFUNCTION(Server, Reliable)
+	void ServerVoteSkip();
+
+	// H: ask Dr. Vale for help with the current objective (team cooldown).
+	UFUNCTION(Server, Reliable)
+	void ServerAskVale(const FString& Question);
+
+	void SkipPressed();
+	void AskValePressed();
+
 private:
 	void BuildInput();
 	void DrawShot(const FVector& Start, const FVector& End, bool bHitCharacter) const;
@@ -260,6 +273,14 @@ private:
 	TObjectPtr<UInputAction> CurePulseAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> PassCureAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> SkipAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> AskAction;
+
+	bool bInteracting = false;
+	int32 DownCount = 0;
+	FName LastCutsceneSeen;
 
 	TWeakObjectPtr<ADawnRunBomb> ActiveBomb;
 	FTimerHandle BleedTimer;

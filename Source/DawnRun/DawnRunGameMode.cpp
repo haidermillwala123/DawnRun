@@ -1,20 +1,40 @@
 #include "DawnRunGameMode.h"
 
+#include "DawnRunAI.h"
+#include "DawnRunBoss.h"
 #include "DawnRunCharacter.h"
 #include "DawnRunGameState.h"
 #include "DawnRunHUD.h"
 #include "DawnRunMarker.h"
+#include "DawnRunMissionActors.h"
 #include "DawnRunPickup.h"
 #include "DawnRunZombie.h"
 #include "EngineUtils.h"
 #include "NavigationSystem.h"
 #include "Engine/DamageEvents.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
+#include "Kismet/GameplayStatics.h"
 #include "TimerManager.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDawnRun, Log, All);
 
-// Dev only: walks the squad through every objective so the win path can be tested without input.
-static TAutoConsoleVariable<int32> CVarDevAutoRun(TEXT("dawnrun.DevAutoRun"), 0, TEXT("1 = teleport players through each objective (testing)."));
+// Dev only: walks the squad through every mission so the win path can be tested without input.
+static TAutoConsoleVariable<int32> CVarDevAutoRun(TEXT("dawnrun.DevAutoRun"), 0, TEXT("1 = teleport players through each mission, 2 = auto-shoot (testing)."));
+
+namespace
+{
+	bool DevMode() { return CVarDevAutoRun.GetValueOnGameThread() == 1; }
+
+	EHero ParseHero(const FString& S)
+	{
+		for (int32 i = 0; i < 4; ++i)
+		{
+			if (S.Equals(GetHeroInfo(EHero(i)).Name, ESearchCase::IgnoreCase)) { return EHero(i); }
+		}
+		return EHero(255);
+	}
+}
 
 ADawnRunGameMode::ADawnRunGameMode()
 {
@@ -22,7 +42,7 @@ ADawnRunGameMode::ADawnRunGameMode()
 	HUDClass = ADawnRunHUD::StaticClass();
 	GameStateClass = ADawnRunGameState::StaticClass();
 	PrimaryActorTick.bCanEverTick = true;
-	// shortcut: no TransitionMap yet, so hard travel on restart; turn seamless on when the lobby map exists
+	// shortcut: no TransitionMap yet, so hard travel on restart; turn seamless on when one exists
 	bUseSeamlessTravel = false;
 }
 
@@ -38,6 +58,24 @@ TArray<ADawnRunMarker*> ADawnRunGameMode::Markers(EMarkerKind Type) const
 	return Out;
 }
 
+ADawnRunMarker* ADawnRunGameMode::RollMarker(EMarkerKind Type) const
+{
+	TArray<ADawnRunMarker*> All = Markers(Type);
+	return All.Num() > 0 ? All[FMath::RandRange(0, All.Num() - 1)] : nullptr;
+}
+
+ADawnRunMarker* ADawnRunGameMode::NearestMarker(EMarkerKind Type, const FVector& To) const
+{
+	ADawnRunMarker* Best = nullptr;
+	float BestD = TNumericLimits<float>::Max();
+	for (ADawnRunMarker* M : Markers(Type))
+	{
+		const float D = FVector::DistSquared(M->GetActorLocation(), To);
+		if (D < BestD) { BestD = D; Best = M; }
+	}
+	return Best;
+}
+
 void ADawnRunGameMode::GetPlayers(TArray<ADawnRunCharacter*>& Out) const
 {
 	for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
@@ -45,6 +83,70 @@ void ADawnRunGameMode::GetPlayers(TArray<ADawnRunCharacter*>& Out) const
 		if (It->GetController()) { Out.Add(*It); }
 	}
 }
+
+FVector ADawnRunGameMode::SquadCentre() const
+{
+	TArray<ADawnRunCharacter*> Players;
+	GetPlayers(Players);
+	FVector Sum = FVector::ZeroVector;
+	for (ADawnRunCharacter* P : Players) { Sum += P->GetActorLocation(); }
+	return Players.Num() > 0 ? Sum / Players.Num() : FVector::ZeroVector;
+}
+
+// ---------- Joining: difficulty, hero and the join lock ride the travel URL ----------
+
+void ADawnRunGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
+{
+	Super::InitGame(MapName, Options, ErrorMessage);
+	const FString D = UGameplayStatics::ParseOption(Options, TEXT("difficulty"));
+	if (D.Equals(TEXT("Easy"), ESearchCase::IgnoreCase)) { Difficulty = EDifficulty::Easy; }
+	else if (D.Equals(TEXT("Hard"), ESearchCase::IgnoreCase)) { Difficulty = EDifficulty::Hard; }
+	else { Difficulty = EDifficulty::Normal; }
+}
+
+void ADawnRunGameMode::PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage)
+{
+	Super::PreLogin(Options, Address, UniqueId, ErrorMessage);
+	if (!ErrorMessage.IsEmpty()) { return; }
+	// No joining a run in progress, and four is a full squad.
+	if (bRunStarted) { ErrorMessage = TEXT("That run has already started."); }
+	else if (GameState && GameState->PlayerArray.Num() >= 4) { ErrorMessage = TEXT("The squad is full."); }
+}
+
+FString ADawnRunGameMode::InitNewPlayer(APlayerController* NewPlayerController, const FUniqueNetIdRepl& UniqueId, const FString& Options, const FString& Portal)
+{
+	const FString Result = Super::InitNewPlayer(NewPlayerController, UniqueId, Options, Portal);
+	const EHero Wanted = ParseHero(UGameplayStatics::ParseOption(Options, TEXT("hero")));
+	if (uint8(Wanted) < 4) { WantedHeroes.Add(NewPlayerController, Wanted); }
+	return Result;
+}
+
+APawn* ADawnRunGameMode::SpawnDefaultPawnFor_Implementation(AController* NewPlayer, AActor* StartSpot)
+{
+	APawn* Pawn = Super::SpawnDefaultPawnFor_Implementation(NewPlayer, StartSpot);
+	ADawnRunCharacter* C = Cast<ADawnRunCharacter>(Pawn);
+	if (!C) { return Pawn; }
+
+	// The hero from the menu, or the next free one if a teammate already took it.
+	TSet<EHero> Taken;
+	for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
+	{
+		if (*It != C && It->GetController()) { Taken.Add(It->GetHero()); }
+	}
+	const EHero* Wanted = WantedHeroes.Find(NewPlayer);
+	int32 Start = Wanted ? int32(*Wanted) : 0;
+	if (!Wanted && GameState && NewPlayer->PlayerState) { Start = FMath::Max(0, GameState->PlayerArray.IndexOfByKey(NewPlayer->PlayerState)); }
+	EHero Pick = EHero(Start % 4);
+	for (int32 i = 0; i < 4; ++i)
+	{
+		const EHero H = EHero((Start + i) % 4);
+		if (!Taken.Contains(H)) { Pick = H; break; }
+	}
+	C->SetHero(Pick);
+	return Pawn;
+}
+
+// ---------- Run setup ----------
 
 void ADawnRunGameMode::StartPlay()
 {
@@ -56,61 +158,334 @@ void ADawnRunGameMode::StartPlay()
 		Nav->Build();
 	}
 
+	const FDifficultyInfo& DI = GetDifficultyInfo(Difficulty);
 	ADawnRunGameState* GS = RunState();
-	GS->SecondsToSunrise = RunSeconds;
+	GS->Difficulty = Difficulty;
+	GS->SecondsToSunrise = DI.ClockSeconds;
+	MaxZombiesAlive = FMath::RoundToInt(30 * DI.CapScale);
 
-	// Roll this run: one keycard spot, one lab zone, one exit.
-	TArray<ADawnRunMarker*> KeySpots = Markers(EMarkerKind::KeycardSpot);
-	if (KeySpots.Num() > 0)
+	// Roll this run: two versions per mission, the keycard room, the lab, the blocked roof route.
+	for (uint8& V : Versions) { V = FMath::RandBool() ? 1 : 0; }
+	// Test hook: -DawnRunVersions=01010 forces each mission's version.
+	FString Forced;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DawnRunVersions="), Forced))
 	{
-		ADawnRunMarker* Spot = KeySpots[FMath::RandRange(0, KeySpots.Num() - 1)];
-		ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Keycard, Spot->GetActorLocation() + FVector(0, 0, 60));
-		UE_LOG(LogDawnRun, Log, TEXT("Keycard rolled at %s"), *Spot->GetName());
+		for (int32 i = 0; i < 5 && i < Forced.Len(); ++i) { Versions[i] = Forced[i] == TEXT('1') ? 1 : 0; }
 	}
-	TArray<ADawnRunMarker*> Holds = Markers(EMarkerKind::HoldZone);
-	TArray<ADawnRunMarker*> Exits = Markers(EMarkerKind::Extraction);
-	if (Holds.Num() > 0) { HoldZone = Holds[FMath::RandRange(0, Holds.Num() - 1)]; }
-	if (Exits.Num() > 0) { ExitZone = Exits[FMath::RandRange(0, Exits.Num() - 1)]; }
-	if (!HoldZone.IsValid() || !ExitZone.IsValid() || KeySpots.Num() == 0)
+	Wreck = RollMarker(EMarkerKind::CrashSite);
+	Doors = RollMarker(EMarkerKind::HospitalDoors);
+	KeySpot = RollMarker(EMarkerKind::KeycardSpot);
+	Lab = RollMarker(EMarkerKind::HoldZone);
+	Roof = RollMarker(EMarkerKind::RoofGoal);
+	Helipad = RollMarker(EMarkerKind::Helipad);
+	BossSpot = RollMarker(EMarkerKind::BossSpawn);
+	if (Lab.IsValid()) { PowerSwitch = NearestMarker(EMarkerKind::PowerSwitch, Lab->GetActorLocation()); }
+
+	bStairsBlocked = FMath::RandBool();
+	if (ADawnRunMarker* Block = RollMarker(bStairsBlocked ? EMarkerKind::BlockStairs : EMarkerKind::BlockElevator))
 	{
-		UE_LOG(LogDawnRun, Error, TEXT("Map is missing DawnRunMarkers (keycard %d, hold %d, exit %d)"), KeySpots.Num(), Holds.Num(), Exits.Num());
+		GetWorld()->SpawnActor<ADawnRunBlocker>(Block->GetActorLocation(), Block->GetActorRotation());
 	}
 
+	if (!Wreck.IsValid() || !Doors.IsValid() || !KeySpot.IsValid() || !Lab.IsValid() || !Roof.IsValid() || !Helipad.IsValid() || !BossSpot.IsValid())
+	{
+		UE_LOG(LogDawnRun, Error, TEXT("Map is missing mission markers (wreck %d doors %d key %d lab %d roof %d pad %d boss %d)"),
+			Wreck.IsValid(), Doors.IsValid(), KeySpot.IsValid(), Lab.IsValid(), Roof.IsValid(), Helipad.IsValid(), BossSpot.IsValid());
+	}
+	UE_LOG(LogDawnRun, Log, TEXT("Run start: difficulty %s clock %.0fs cap %d revives %d versions %d%d%d%d%d route %s"),
+		DI.Name, DI.ClockSeconds, MaxZombiesAlive, DI.RevivesBeforeDeath, Versions[0], Versions[1], Versions[2], Versions[3], Versions[4],
+		bStairsBlocked ? TEXT("elevator") : TEXT("stairs"));
+
+	AI = NewObject<UDawnRunAI>(this);
+	AI->Init(this);
+
+	SetPhase(ERunPhase::CrashSite);
 	RefillPickups();
-	PushAlert(TEXT("SUNRISE IN 10 MINUTES. FIND THE KEYCARD."));
 }
 
-APawn* ADawnRunGameMode::SpawnDefaultPawnFor_Implementation(AController* NewPlayer, AActor* StartSpot)
-{
-	APawn* Pawn = Super::SpawnDefaultPawnFor_Implementation(NewPlayer, StartSpot);
-	// shortcut: heroes go by join order (Cinder, Sol, Anvil, Kite) until the hero-select menu (day 9)
-	if (ADawnRunCharacter* C = Cast<ADawnRunCharacter>(Pawn))
-	{
-		const int32 Index = (GameState && NewPlayer->PlayerState) ? GameState->PlayerArray.IndexOfByKey(NewPlayer->PlayerState) : 0;
-		C->SetHero(static_cast<EHero>(FMath::Clamp(Index, 0, 3)));
-	}
-	return Pawn;
-}
+// ---------- Missions ----------
 
-ADawnRunCharacter* ADawnRunGameMode::CureCarrier() const
+void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 {
+	ADawnRunGameState* GS = RunState();
+	GS->Phase = NewPhase;
+	GS->HoldProgress = 0.f;
+	PhaseTime = 0.f;
+	const int32 Mission = GS->MissionNumber();
+	GS->MissionVersion = Versions[FMath::Clamp(Mission - 1, 0, 4)];
+	const bool bB = GS->MissionVersion == 1;
+
 	TArray<ADawnRunCharacter*> Players;
 	GetPlayers(Players);
-	for (ADawnRunCharacter* P : Players) { if (P->HasCure()) { return P; } }
-	return nullptr;
+
+	switch (NewPhase)
+	{
+	case ERunPhase::CrashSite:
+		PushAlert(bB ? TEXT("M1  FIGHT TO THE HOSPITAL DOORS") : TEXT("M1  HOLD THE CRASH SITE FOR 60 SECONDS"));
+		break;
+
+	case ERunPhase::Keycard:
+		if (KeySpot.IsValid())
+		{
+			if (bB)
+			{
+				// Dorsey turned: a Brute that carries the keycard.
+				FActorSpawnParameters Params;
+				Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+				Dorsey = GetWorld()->SpawnActor<ADawnRunZombie>(KeySpot->GetActorLocation() + FVector(0, 0, 160.f), FRotator::ZeroRotator, Params);
+				if (Dorsey.IsValid()) { Dorsey->InitType(EZombieType::Brute); Dorsey->bDropsKeycard = true; }
+				else { ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Keycard, KeySpot->GetActorLocation() + FVector(0, 0, 60)); }
+			}
+			else
+			{
+				ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Keycard, KeySpot->GetActorLocation() + FVector(0, 0, 60));
+			}
+			UE_LOG(LogDawnRun, Log, TEXT("M2 version %d at %s"), GS->MissionVersion, *KeySpot->GetName());
+		}
+		PushAlert(bB ? TEXT("M2  DORSEY TURNED. HE HAS THE KEYCARD.") : TEXT("M2  FIND DORSEY'S KEYCARD"));
+		PlayCutscene(TEXT("CS03"), 14.f);
+		break;
+
+	case ERunPhase::SafeRoom1:
+	case ERunPhase::SafeRoom2:
+		if (ADawnRunMarker* Drop = NearestMarker(EMarkerKind::SafeDrop, SquadCentre()))
+		{
+			ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Ammo, Drop->GetActorLocation() + FVector(0, -60, 60));
+			ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Medkit, Drop->GetActorLocation() + FVector(0, 60, 60));
+		}
+		PushAlert(TEXT("SAFE ROOM. NO SPAWNS FOR 25 SECONDS."));
+		break;
+
+	case ERunPhase::Lab:
+		PowerProgress = 0.f;
+		GS->bPowerOn = false;
+		PushAlert(bB ? TEXT("M3  THE LAB HAS NO POWER. FIND THE SWITCH.") : TEXT("M3  DEFEND LAB B3 FOR 90 SECONDS"));
+		PlayCutscene(TEXT("CS04"), 14.f);
+		break;
+
+	case ERunPhase::Roof:
+	{
+		// Hand the cooler to whoever is closest to the lab.
+		ADawnRunCharacter* Carrier = nullptr;
+		float Best = TNumericLimits<float>::Max();
+		for (ADawnRunCharacter* P : Players)
+		{
+			const float D = FVector::Dist(P->GetActorLocation(), Lab.IsValid() ? Lab->GetActorLocation() : FVector::ZeroVector) + (P->IsOut() ? 1e9f : 0.f);
+			if (D < Best) { Best = D; Carrier = P; }
+		}
+		if (Carrier) { Carrier->SetHasCure(true); }
+		PushAlert(bStairsBlocked ? TEXT("M4  STAIRWELL COLLAPSED. TAKE THE SERVICE LIFT.") : TEXT("M4  THE LIFT IS DEAD. TAKE THE STAIRS."));
+		// The horde hears the lab doors open.
+		for (int32 i = 0; i < 6 && Players.Num() > 0; ++i) { SpawnZombie(Players[0]->GetActorLocation(), EZombieType::Walker); }
+		break;
+	}
+
+	case ERunPhase::Boss:
+		if (BossSpot.IsValid())
+		{
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+			Boss = GetWorld()->SpawnActor<ADawnRunBoss>(BossSpot->GetActorLocation() + FVector(0, 0, 260.f), FRotator(0.f, 180.f, 0.f), Params);
+			if (Boss.IsValid())
+			{
+				Boss->InitType(EZombieType::Boss);
+				// 30x a Walker, scaled by difficulty (GAME_DESIGN section 7).
+				Boss->SetMaxHealth(30.f * 75.f * GetDifficultyInfo(Difficulty).BossHealth);
+				GS->BossHealthPct = 1.f;
+				GS->BossPhase = 1;
+			}
+		}
+		if (Helipad.IsValid())
+		{
+			Heli = GetWorld()->SpawnActor<ADawnRunHeli>(Helipad->GetActorLocation() + FVector(2500, 0, 2200), FRotator::ZeroRotator);
+			if (Heli.IsValid()) { Heli->Setup(Helipad->GetActorLocation()); }
+		}
+		// The boss arrival is an in-game moment, not a cutscene (GAME_DESIGN section 11).
+		ValeSay(TEXT("Something huge is on the roof... that's Subject Seven. Break its armor, then hit the back!"));
+		PushAlert(TEXT("M5  SUBJECT SEVEN. BREAK THE ARMOR, HIT THE BACK."));
+		break;
+
+	case ERunPhase::Escape:
+		if (Heli.IsValid()) { Heli->Land(); }
+		for (TWeakObjectPtr<AActor>& V : Vents) { if (V.IsValid()) { V->Destroy(); } }
+		Vents.Reset();
+		GS->BossHealthPct = 0.f;
+		PushAlert(TEXT("SUBJECT SEVEN IS DOWN. GET ON THE HELICOPTER."));
+		break;
+
+	default:
+		break;
+	}
+
+	RefreshObjective();
+	if (AI && NewPhase != ERunPhase::Won && NewPhase != ERunPhase::Lost) { AI->OnPhase(NewPhase); }
+	UE_LOG(LogDawnRun, Log, TEXT("Phase -> %d (version %d)"), int32(NewPhase), GS->MissionVersion);
 }
+
+void ADawnRunGameMode::RefreshObjective()
+{
+	ADawnRunGameState* GS = RunState();
+	if (GS->bCureDropped) { GS->ObjectiveLocation = GS->CureLocation; return; }
+	const bool bB = GS->MissionVersion == 1;
+	const ADawnRunMarker* Where = nullptr;
+	switch (GS->Phase)
+	{
+	case ERunPhase::CrashSite: Where = bB ? Doors.Get() : Wreck.Get(); break;
+	case ERunPhase::Keycard:   Where = KeySpot.Get(); break;
+	case ERunPhase::Lab:       Where = (bB && !GS->bPowerOn) ? PowerSwitch.Get() : Lab.Get(); break;
+	case ERunPhase::Roof:      Where = Roof.Get(); break;
+	case ERunPhase::Escape:    Where = Helipad.Get(); break;
+	case ERunPhase::SafeRoom1:
+	case ERunPhase::SafeRoom2: Where = NearestMarker(EMarkerKind::SafeDrop, SquadCentre()); break;
+	default: break;
+	}
+	if (Where) { GS->ObjectiveLocation = Where->GetActorLocation(); }
+}
+
+int32 ADawnRunGameMode::CountInZone(const ADawnRunMarker* Zone, const TArray<ADawnRunCharacter*>& Players) const
+{
+	if (!Zone) { return 0; }
+	int32 Inside = 0;
+	for (ADawnRunCharacter* P : Players)
+	{
+		const FVector D = P->GetActorLocation() - Zone->GetActorLocation();
+		if (!P->IsOut() && D.Size2D() <= Zone->Radius && FMath::Abs(D.Z) < 400.f) { ++Inside; }
+	}
+	return Inside;
+}
+
+void ADawnRunGameMode::TickMission(float DeltaSeconds, const TArray<ADawnRunCharacter*>& Players)
+{
+	ADawnRunGameState* GS = RunState();
+	const bool bB = GS->MissionVersion == 1;
+	int32 Standing = 0;
+	for (ADawnRunCharacter* P : Players) { Standing += P->IsOut() ? 0 : 1; }
+
+	// A hold-out fills faster with more hands, but one player can do it.
+	auto Hold = [&](const ADawnRunMarker* Zone, float Seconds) -> bool
+	{
+		const int32 Inside = CountInZone(Zone, Players);
+		if (Inside > 0) { GS->HoldProgress = FMath::Min(1.f, GS->HoldProgress + DeltaSeconds * (1.f + 0.25f * (Inside - 1)) / Seconds); }
+		return GS->HoldProgress >= 1.f;
+	};
+
+	switch (GS->Phase)
+	{
+	case ERunPhase::CrashSite:
+		if (bB ? (Standing > 0 && CountInZone(Doors.Get(), Players) >= Standing) : Hold(Wreck.Get(), 60.f))
+		{
+			ValeSay(TEXT("This is Dr. Vale. I hear you. The lab keycard was on Dorsey, my security chief."));
+			SetPhase(ERunPhase::Keycard);
+		}
+		break;
+
+	case ERunPhase::Keycard:
+		if (Dorsey.IsValid() && !Dorsey->IsDead()) { GS->ObjectiveLocation = Dorsey->GetActorLocation(); }
+		break;
+
+	case ERunPhase::SafeRoom1:
+	case ERunPhase::SafeRoom2:
+		GS->HoldProgress = FMath::Min(1.f, PhaseTime / SafeRoomSeconds);
+		if (PhaseTime >= SafeRoomSeconds) { SetPhase(GS->Phase == ERunPhase::SafeRoom1 ? ERunPhase::Lab : ERunPhase::Boss); }
+		break;
+
+	case ERunPhase::Lab:
+		if (bB && !GS->bPowerOn)
+		{
+			// Hold F at the switch for 3 seconds.
+			bool bWorking = false;
+			for (ADawnRunCharacter* P : Players)
+			{
+				bWorking |= PowerSwitch.IsValid() && !P->IsOut() && (P->IsInteracting() || DevMode())
+					&& FVector::Dist(P->GetActorLocation(), PowerSwitch->GetActorLocation()) < 300.f;
+			}
+			PowerProgress = bWorking ? PowerProgress + DeltaSeconds / 3.f : FMath::Max(0.f, PowerProgress - DeltaSeconds);
+			GS->HoldProgress = FMath::Min(1.f, PowerProgress);
+			if (PowerProgress >= 1.f)
+			{
+				GS->bPowerOn = true;
+				GS->HoldProgress = 0.f;
+				PushAlert(TEXT("POWER RESTORED. DEFEND LAB B3 FOR 60 SECONDS."));
+				RefreshObjective();
+			}
+		}
+		else if (Hold(Lab.Get(), bB ? 60.f : 90.f))
+		{
+			SetPhase(ERunPhase::Roof);
+		}
+		break;
+
+	case ERunPhase::Roof:
+		if (ADawnRunCharacter* C = CureCarrier())
+		{
+			if (Roof.IsValid() && CountInZone(Roof.Get(), { C }) > 0) { SetPhase(ERunPhase::SafeRoom2); }
+		}
+		break;
+
+	case ERunPhase::Escape:
+	{
+		bool bAllIn = CureCarrier() != nullptr && Heli.IsValid() && Heli->HasLanded();
+		for (ADawnRunCharacter* P : Players)
+		{
+			if (P->IsDead()) { continue; }
+			if (P->IsDowned() || CountInZone(Helipad.Get(), { P }) == 0) { bAllIn = false; break; }
+		}
+		if (bAllIn)
+		{
+			const int32 Left = int32(GS->SecondsToSunrise);
+			GS->Score = Left;
+			EndRun(true, FString::Printf(TEXT("Wheels up with %d:%02d of dark to spare."), Left / 60, Left % 60));
+		}
+		break;
+	}
+
+	default:
+		break;
+	}
+}
+
+// ---------- Tick ----------
 
 void ADawnRunGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	ADawnRunGameState* GS = RunState();
-	if (!GS || GS->Phase == ERunPhase::Won || GS->Phase == ERunPhase::Lost) { return; }
+	if (!GS || GS->IsRunOver()) { return; }
 
 	TArray<ADawnRunCharacter*> Players;
 	GetPlayers(Players);
 	if (Players.Num() == 0) { return; }
 
+	if (!bIntroPlayed)
+	{
+		bIntroPlayed = true;
+		PlayCutscene(TEXT("CS01"), 14.f);
+	}
+
+	// Cutscenes pause the clock and freeze the horde; a majority vote or the timer ends them.
+	if (IsCutscenePlaying())
+	{
+		const bool bSkip = SkipVoters.Num() * 2 > Players.Num() || DevMode();
+		if (bSkip || GS->GetServerWorldTimeSeconds() >= GS->CutsceneEnd)
+		{
+			// CS02 follows CS01.
+			const bool bChain = GS->CutsceneId == FName(TEXT("CS01"));
+			GS->CutsceneId = NAME_None;
+			SkipVoters.Reset();
+			GS->SkipVotes = 0;
+			if (bChain) { PlayCutscene(TEXT("CS02"), 14.f); return; }
+		}
+		else
+		{
+			for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It) { It->Stun(0.5f); }
+			return;
+		}
+	}
+
 	RunTime += DeltaSeconds;
+	PhaseTime += DeltaSeconds;
+	// After 20 s of play the squad is locked in.
+	bRunStarted |= RunTime > 20.f;
 	GS->SecondsToSunrise = FMath::Max(0.f, GS->SecondsToSunrise - DeltaSeconds);
 	if (GS->SecondsToSunrise <= 0.f) { EndRun(false, TEXT("The sun came up. Nobody walks out of here now.")); return; }
 	if (GS->bCureDropped && GS->GetServerWorldTimeSeconds() >= GS->CureDropDeadline)
@@ -119,32 +494,8 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 		return;
 	}
 
-	if (GS->Phase == ERunPhase::HoldLab && HoldZone.IsValid())
-	{
-		int32 Inside = 0;
-		for (ADawnRunCharacter* P : Players)
-		{
-			if (!P->IsOut() && FVector::Dist2D(P->GetActorLocation(), HoldZone->GetActorLocation()) <= HoldZone->Radius) { ++Inside; }
-		}
-		if (Inside > 0)
-		{
-			// More hands, faster synthesis, but even one player can do it.
-			GS->HoldProgress = FMath::Min(1.f, GS->HoldProgress + DeltaSeconds * (1.f + 0.25f * (Inside - 1)) / HoldSeconds);
-		}
-		if (GS->HoldProgress >= 1.f) { SetPhase(ERunPhase::Extract); }
-	}
-	else if (GS->Phase == ERunPhase::Extract && ExitZone.IsValid())
-	{
-		// Everyone still alive must be standing in the exit, and someone must be carrying the cure.
-		bool bAllIn = CureCarrier() != nullptr;
-		for (ADawnRunCharacter* P : Players)
-		{
-			if (P->IsDead()) { continue; }
-			if (P->IsDowned() || FVector::Dist2D(P->GetActorLocation(), ExitZone->GetActorLocation()) > ExitZone->Radius) { bAllIn = false; break; }
-		}
-		if (bAllIn) { EndRun(true, FString::Printf(TEXT("Out with %d:%02d of dark to spare."), int32(GS->SecondsToSunrise) / 60, int32(GS->SecondsToSunrise) % 60)); return; }
-	}
-
+	TickMission(DeltaSeconds, Players);
+	if (GS->IsRunOver()) { return; }
 	TickDirector(DeltaSeconds);
 
 	if (CVarDevAutoRun.GetValueOnGameThread() == 2)
@@ -162,87 +513,133 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 			if (Nearest) { P->DevShootAt(Nearest->GetActorLocation() + FVector(0, 0, 40.f)); }
 		}
 	}
-	else if (CVarDevAutoRun.GetValueOnGameThread() == 1)
+	else if (DevMode())
 	{
-		FVector Goal = FVector::ZeroVector;
-		if (GS->Phase == ERunPhase::FindKeycard)
-		{
-			for (TActorIterator<ADawnRunPickup> It(GetWorld()); It; ++It)
-			{
-				if (It->GetPickupType() == EPickupType::Keycard) { Goal = It->GetActorLocation(); }
-			}
-		}
-		else if (GS->Phase == ERunPhase::HoldLab && HoldZone.IsValid())
-		{
-			Goal = HoldZone->GetActorLocation();
-			GS->HoldProgress = FMath::Min(1.f, GS->HoldProgress + DeltaSeconds * 9.f / HoldSeconds);
-		}
-		else if (GS->Phase == ERunPhase::Extract)
-		{
-			// Exercise the cure drop once: down the carrier, then everyone runs to the cooler.
-			static bool bDropped = false;
-			if (!bDropped)
-			{
-				if (ADawnRunCharacter* C = CureCarrier())
-				{
-					bDropped = true;
-					UE_LOG(LogDawnRun, Log, TEXT("Dev: downing carrier %s"), C->GetHeroInfo().Name);
-					FDamageEvent E;
-					C->TakeDamage(1000.f, E, nullptr, this);
-					return;
-				}
-			}
-			Goal = GS->bCureDropped ? FVector(GS->CureLocation) : (ExitZone.IsValid() ? ExitZone->GetActorLocation() : FVector::ZeroVector);
-		}
-		static float ExerciseTimer = 0.f;
-		ExerciseTimer += DeltaSeconds;
-		if (ExerciseTimer > 2.f)
-		{
-			ExerciseTimer = 0.f;
-			for (ADawnRunCharacter* P : Players) { if (!P->IsOut()) { P->DevExercise(); } }
-		}
-		for (int32 i = 0; i < Players.Num() && !Goal.IsZero(); ++i)
-		{
-			Players[i]->SetHealthForDev();
-			Players[i]->TeleportTo(Goal + FVector(i * 60.f, 0.f, 100.f), Players[i]->GetActorRotation());
-		}
+		TickDev(DeltaSeconds, Players);
 	}
 
 	PickupAccumulator += DeltaSeconds;
 	if (PickupAccumulator >= 45.f) { PickupAccumulator = 0.f; RefillPickups(); }
 }
 
-void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
+void ADawnRunGameMode::TickDev(float DeltaSeconds, const TArray<ADawnRunCharacter*>& Players)
 {
 	ADawnRunGameState* GS = RunState();
-	GS->Phase = NewPhase;
-	if (NewPhase == ERunPhase::HoldLab && HoldZone.IsValid())
+	const bool bB = GS->MissionVersion == 1;
+	FVector Goal = FVector::ZeroVector;
+	const auto At = [](const TWeakObjectPtr<ADawnRunMarker>& M) { return M.IsValid() ? M->GetActorLocation() : FVector::ZeroVector; };
+
+	switch (GS->Phase)
 	{
-		GS->ObjectiveLocation = HoldZone->GetActorLocation();
-		PushAlert(TEXT("KEYCARD FOUND. GET TO THE LAB AND HOLD IT."));
-	}
-	else if (NewPhase == ERunPhase::Extract && ExitZone.IsValid())
-	{
-		GS->ObjectiveLocation = ExitZone->GetActorLocation();
-		// Hand the cooler to whoever is closest to the lab.
-		TArray<ADawnRunCharacter*> Ps;
-		GetPlayers(Ps);
-		ADawnRunCharacter* Carrier = nullptr;
-		float Best = TNumericLimits<float>::Max();
-		for (ADawnRunCharacter* P : Ps)
+	case ERunPhase::CrashSite:
+		Goal = At(bB ? Doors : Wreck);
+		if (!bB) { GS->HoldProgress = FMath::Min(1.f, GS->HoldProgress + DeltaSeconds * 6.f / 60.f); }
+		break;
+	case ERunPhase::Keycard:
+		if (Dorsey.IsValid() && !Dorsey->IsDead())
 		{
-			const float D = FVector::Dist(P->GetActorLocation(), HoldZone->GetActorLocation()) + (P->IsOut() ? 1e9f : 0.f);
-			if (D < Best) { Best = D; Carrier = P; }
+			// Shoot Dorsey in the back through the real damage path, plus a dev push so the test stays short.
+			Goal = Dorsey->GetActorLocation() - Dorsey->GetActorForwardVector() * 500.f;
+			Players[0]->DevShootAt(Dorsey->GetActorLocation() + FVector(0, 0, 40.f));
+			FDamageEvent E;
+			Dorsey->TakeDamage(400.f * DeltaSeconds, E, Players[0]->GetController(), Players[0]);
 		}
-		if (Carrier) { Carrier->SetHasCure(true); }
-		PushAlert(TEXT("CURE READY. PROTECT THE CARRIER. EVERYONE TO THE EXIT."));
-		// The horde hears the lab doors open.
-		TArray<ADawnRunCharacter*> Players;
-		GetPlayers(Players);
-		for (int32 i = 0; i < 6 && Players.Num() > 0; ++i) { SpawnZombie(Players[0]->GetActorLocation(), false); }
+		else
+		{
+			for (TActorIterator<ADawnRunPickup> It(GetWorld()); It; ++It)
+			{
+				if (It->GetPickupType() == EPickupType::Keycard) { Goal = It->GetActorLocation(); }
+			}
+		}
+		break;
+	case ERunPhase::SafeRoom1:
+	case ERunPhase::SafeRoom2:
+		PhaseTime += DeltaSeconds * 3.f;
+		// Exercise Ask Vale once per safe room (cooldown permitting).
+		if (Players.Num() > 0) { OnAskVale(Players[0], TEXT("Any supplies near us?")); }
+		break;
+	case ERunPhase::Lab:
+		Goal = (bB && !GS->bPowerOn) ? At(PowerSwitch) : At(Lab);
+		if (GS->bPowerOn || !bB) { GS->HoldProgress = FMath::Min(1.f, GS->HoldProgress + DeltaSeconds * 9.f / 90.f); }
+		break;
+	case ERunPhase::Roof:
+		// Exercise the cure drop once: down the carrier, then everyone runs to the cooler.
+		if (!bDevDropped)
+		{
+			if (ADawnRunCharacter* C = CureCarrier())
+			{
+				bDevDropped = true;
+				UE_LOG(LogDawnRun, Log, TEXT("Dev: downing carrier %s"), C->GetHeroInfo().Name);
+				FDamageEvent E;
+				C->TakeDamage(1000.f, E, nullptr, this);
+				return;
+			}
+		}
+		Goal = GS->bCureDropped ? FVector(GS->CureLocation) : At(Roof);
+		break;
+	case ERunPhase::Boss:
+		if (Boss.IsValid() && !Boss->IsDead())
+		{
+			Goal = At(Roof);
+			for (ADawnRunCharacter* P : Players) { P->DevShootAt(Boss->GetActorLocation() + FVector(0, 0, 60.f)); }
+			FDamageEvent E;
+			Boss->TakeDamage(1600.f * DeltaSeconds, E, Players[0]->GetController(), Players[0]);
+		}
+		break;
+	case ERunPhase::Escape:
+		Goal = At(Helipad);
+		break;
+	default:
+		break;
 	}
-	UE_LOG(LogDawnRun, Log, TEXT("Phase -> %d"), int32(NewPhase));
+
+	DevExerciseTimer += DeltaSeconds;
+	if (DevExerciseTimer > 2.f)
+	{
+		DevExerciseTimer = 0.f;
+		for (ADawnRunCharacter* P : Players) { if (!P->IsOut()) { P->DevExercise(); } }
+	}
+	for (int32 i = 0; i < Players.Num(); ++i)
+	{
+		Players[i]->SetHealthForDev();
+		if (!Goal.IsZero()) { Players[i]->TeleportTo(Goal + FVector(i * 60.f, 0.f, 100.f), Players[i]->GetActorRotation()); }
+	}
 }
+
+// ---------- Cutscenes ----------
+
+void ADawnRunGameMode::PlayCutscene(FName Id, float Seconds)
+{
+	ADawnRunGameState* GS = RunState();
+	GS->CutsceneId = Id;
+	GS->CutsceneEnd = GS->GetServerWorldTimeSeconds() + Seconds;
+	GS->SkipVotes = 0;
+	SkipVoters.Reset();
+}
+
+bool ADawnRunGameMode::IsCutscenePlaying() const
+{
+	return !RunState()->CutsceneId.IsNone();
+}
+
+void ADawnRunGameMode::OnAskVale(ADawnRunCharacter* Player, const FString& Question)
+{
+	ADawnRunGameState* GS = RunState();
+	const float Now = GS->GetServerWorldTimeSeconds();
+	if (!Player || !AI || GS->IsRunOver() || Now < GS->AskValeReadyTime) { return; }
+	// 45 s team cooldown (GAME_DESIGN section 10).
+	GS->AskValeReadyTime = Now + 45.f;
+	AI->Ask(Player, Question);
+}
+
+void ADawnRunGameMode::OnSkipVote(ADawnRunCharacter* Player)
+{
+	if (!IsCutscenePlaying() || !Player) { return; }
+	SkipVoters.Add(Player);
+	RunState()->SkipVotes = SkipVoters.Num();
+}
+
+// ---------- Messages ----------
 
 void ADawnRunGameMode::PushAlert(const FString& Text)
 {
@@ -251,12 +648,22 @@ void ADawnRunGameMode::PushAlert(const FString& Text)
 	GS->AlertTime = GS->GetServerWorldTimeSeconds();
 }
 
+void ADawnRunGameMode::ValeSay(const FString& Text)
+{
+	ADawnRunGameState* GS = RunState();
+	GS->ValeLine = Text;
+	GS->ValeLineTime = GS->GetServerWorldTimeSeconds();
+	UE_LOG(LogDawnRun, Log, TEXT("Vale: %s"), *Text);
+}
+
 void ADawnRunGameMode::EndRun(bool bWon, const FString& Why)
 {
 	ADawnRunGameState* GS = RunState();
 	GS->Phase = bWon ? ERunPhase::Won : ERunPhase::Lost;
 	GS->ResultText = Why;
-	UE_LOG(LogDawnRun, Warning, TEXT("Run %s: %s (kills %d)"), bWon ? TEXT("WON") : TEXT("LOST"), *Why, GS->Kills);
+	PlayCutscene(bWon ? TEXT("E1") : TEXT("E3"), 12.f);
+	UE_LOG(LogDawnRun, Warning, TEXT("Run %s: %s (kills %d, score %d)"), bWon ? TEXT("WON") : TEXT("LOST"), *Why, GS->Kills, GS->Score);
+	if (AI) { AI->OnRunEnd(bWon, Why); }
 	GetWorldTimerManager().SetTimer(RestartTimer, this, &ADawnRunGameMode::RestartRun, RestartDelaySeconds, false);
 }
 
@@ -265,16 +672,28 @@ void ADawnRunGameMode::RestartRun()
 	GetWorld()->ServerTravel(TEXT("?Restart"), false);
 }
 
+// ---------- Players ----------
+
 void ADawnRunGameMode::OnPlayerDownedChanged(ADawnRunCharacter* Character)
 {
 	TArray<ADawnRunCharacter*> Players;
 	GetPlayers(Players);
-	int32 Downed = 0;
-	for (ADawnRunCharacter* P : Players) { Downed += P->IsOut() ? 1 : 0; }
+	int32 Out = 0;
+	for (ADawnRunCharacter* P : Players) { Out += P->IsOut() ? 1 : 0; }
+
+	ADawnRunGameState* GS = RunState();
+	if (Character && Character->IsDowned() && !Character->IsDead())
+	{
+		++Downs;
+		++DownsByHero[int32(Character->GetHero())];
+	}
+	else if (Character && !Character->IsOut())
+	{
+		++Revives;
+	}
 
 	// A downed carrier drops the cure; the squad has 25 s to grab it.
-	ADawnRunGameState* GS = RunState();
-	if (Character && Character->IsDowned() && Character->HasCure())
+	if (Character && Character->IsOut() && Character->HasCure())
 	{
 		Character->SetHasCure(false);
 		ADawnRunPickup* Cure = ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Cure, Character->GetActorLocation() + FVector(0, 0, -40.f));
@@ -282,15 +701,15 @@ void ADawnRunGameMode::OnPlayerDownedChanged(ADawnRunCharacter* Character)
 		GS->bCureDropped = true;
 		GS->CureDropDeadline = GS->GetServerWorldTimeSeconds() + CureDropSeconds;
 		GS->CureLocation = Character->GetActorLocation();
-		GS->ObjectiveLocation = GS->CureLocation;
+		RefreshObjective();
 		PushAlert(TEXT("THE CURE IS DOWN. 25 SECONDS TO PICK IT UP."));
 	}
 
-	if (Character && Character->IsDowned() && Downed < Players.Num() && !GS->bCureDropped)
+	if (Character && Character->IsDowned() && Out < Players.Num() && !GS->bCureDropped)
 	{
 		PushAlert(TEXT("TEAMMATE DOWN. HOLD F NEXT TO THEM TO REVIVE."));
 	}
-	if (Players.Num() > 0 && Downed == Players.Num())
+	if (Players.Num() > 0 && Out == Players.Num() && !GS->IsRunOver())
 	{
 		EndRun(false, TEXT("The whole squad went down."));
 	}
@@ -302,8 +721,8 @@ bool ADawnRunGameMode::OnCurePicked(ADawnRunCharacter* Player)
 	if (!GS->bCureDropped || !Player) { return false; }
 	GS->bCureDropped = false;
 	Player->SetHasCure(true);
-	if (ExitZone.IsValid()) { GS->ObjectiveLocation = ExitZone->GetActorLocation(); }
-	PushAlert(TEXT("CURE RECOVERED. GET TO THE EXIT."));
+	RefreshObjective();
+	PushAlert(TEXT("CURE RECOVERED."));
 	return true;
 }
 
@@ -323,7 +742,7 @@ void ADawnRunGameMode::OnPlayerDied(ADawnRunCharacter* Player)
 void ADawnRunGameMode::TryRespawn(TWeakObjectPtr<ADawnRunCharacter> Player)
 {
 	ADawnRunGameState* GS = RunState();
-	if (!Player.IsValid() || !Player->IsDead() || GS->Phase == ERunPhase::Won || GS->Phase == ERunPhase::Lost) { return; }
+	if (!Player.IsValid() || !Player->IsDead() || GS->IsRunOver()) { return; }
 	// Come back next to a standing teammate.
 	TArray<ADawnRunCharacter*> Players;
 	GetPlayers(Players);
@@ -338,31 +757,119 @@ void ADawnRunGameMode::TryRespawn(TWeakObjectPtr<ADawnRunCharacter> Player)
 	}
 }
 
-void ADawnRunGameMode::OnZombieKilled(ADawnRunZombie*, AController*, bool)
+void ADawnRunGameMode::OnZombieKilled(ADawnRunZombie* Zombie, AController* Killer, bool)
 {
-	RunState()->Kills++;
+	ADawnRunGameState* GS = RunState();
+	GS->Kills++;
+	if (const ADawnRunCharacter* K = Killer ? Cast<ADawnRunCharacter>(Killer->GetPawn()) : nullptr) { ++KillsByHero[int32(K->GetHero())]; }
+
+	if (Zombie && Zombie->bDropsKeycard)
+	{
+		ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Keycard, Zombie->GetActorLocation() + FVector(0, 0, -20.f));
+		GS->ObjectiveLocation = Zombie->GetActorLocation();
+		PushAlert(TEXT("DORSEY IS DOWN. GRAB THE KEYCARD."));
+	}
+	if (Zombie && Zombie->GetZombieType() == EZombieType::Boss && GS->Phase == ERunPhase::Boss)
+	{
+		SetPhase(ERunPhase::Escape);
+	}
 }
 
 void ADawnRunGameMode::OnKeycardTaken(ADawnRunCharacter*)
 {
-	if (RunState()->Phase == ERunPhase::FindKeycard) { SetPhase(ERunPhase::HoldLab); }
+	if (RunState()->Phase == ERunPhase::Keycard) { SetPhase(ERunPhase::SafeRoom1); }
 }
 
 void ADawnRunGameMode::OnScream(ADawnRunZombie* Screamer)
 {
 	PushAlert(TEXT("A SCREAMER CALLED THE HORDE"));
-	for (int32 i = 0; i < 5; ++i) { SpawnZombie(Screamer->GetActorLocation(), false); }
+	for (int32 i = 0; i < 5; ++i) { SpawnZombie(Screamer->GetActorLocation(), EZombieType::Walker); }
+}
+
+// ---------- Subject Seven ----------
+
+void ADawnRunGameMode::OnBossPhase(uint8 Phase)
+{
+	if (Phase == 2)
+	{
+		ValeSay(TEXT("It's calling the others! Watch the vents, the roof pipes are venting steam."));
+		PushAlert(TEXT("SUBJECT SEVEN CALLS THE SWARM"));
+		// Three steam vents around the arena.
+		const FVector C = BossSpot.IsValid() ? BossSpot->GetActorLocation() : SquadCentre();
+		for (int32 i = 0; i < 3; ++i)
+		{
+			const float A = i * 2.1f + FMath::FRand();
+			Vents.Add(GetWorld()->SpawnActor<ADawnRunVent>(C + FVector(FMath::Cos(A), FMath::Sin(A), 0.f) * 700.f, FRotator::ZeroRotator));
+		}
+	}
+	else if (Phase == 3)
+	{
+		ValeSay(TEXT("Its back is open! Every gun on that glowing spot, now!"));
+		PushAlert(TEXT("SUBJECT SEVEN IS EXPOSED. HIT THE GLOWING BACK."));
+	}
+}
+
+void ADawnRunGameMode::OnBossArmorBroken()
+{
+	PushAlert(TEXT("ARMOR BROKEN. THE BACK IS OPEN."));
+}
+
+void ADawnRunGameMode::SetBossHealth(float Pct, uint8 Phase)
+{
+	RunState()->BossHealthPct = Pct;
+	RunState()->BossPhase = Phase;
+}
+
+void ADawnRunGameMode::BossSummon(const FVector& Where, int32 Count)
+{
+	PushAlert(TEXT("SUBJECT SEVEN SCREAMS. WALKERS INCOMING."));
+	for (int32 i = 0; i < Count; ++i) { SpawnZombie(Where, EZombieType::Walker); }
+}
+
+void ADawnRunGameMode::OnLiftHalfway(const FVector& Hatch)
+{
+	if (bLiftBurstDone || RunState()->Phase != ERunPhase::Roof) { return; }
+	bLiftBurstDone = true;
+	ValeSay(TEXT("The power's flick-- ...ssshh... hatch! They're coming through the hatch!"));
+	PushAlert(TEXT("THE LIGHTS DIE. PULSE THE CAGE!"));
+	// Zombies drop in through the roof hatch, straight onto the cage.
+	for (int32 i = 0; i < 4; ++i)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+		if (ADawnRunZombie* Z = GetWorld()->SpawnActor<ADawnRunZombie>(Hatch + FVector(FMath::FRandRange(-120.f, 120.f), FMath::FRandRange(-120.f, 120.f), i * 120.f), FRotator::ZeroRotator, Params))
+		{
+			Z->InitType(i == 0 ? EZombieType::Runner : EZombieType::Walker);
+		}
+	}
 }
 
 // ---------- Director ----------
 
+int32 ADawnRunGameMode::CountAlive(EZombieType* OnlyType) const
+{
+	int32 Alive = 0;
+	for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+	{
+		Alive += (!It->IsDead() && (!OnlyType || It->GetZombieType() == *OnlyType)) ? 1 : 0;
+	}
+	return Alive;
+}
+
 float ADawnRunGameMode::CurrentSpawnInterval() const
 {
 	const ADawnRunGameState* GS = RunState();
-	// Quiet start, then slowly tighten while searching; the lab hold is the peak.
-	float Interval = FMath::GetMappedRangeValueClamped(FVector2D(0.f, 240.f), FVector2D(4.5f, 2.5f), RunTime);
-	if (GS->Phase == ERunPhase::HoldLab) { Interval = 1.1f; }
-	if (GS->Phase == ERunPhase::Extract) { Interval = 1.6f; }
+	// Quiet start, then slowly tighten; hold-outs and the roof are the peaks.
+	float Interval = FMath::GetMappedRangeValueClamped(FVector2D(0.f, 240.f), FVector2D(4.f, 2.4f), RunTime);
+	switch (GS->Phase)
+	{
+	case ERunPhase::CrashSite: Interval = 2.6f; break;
+	case ERunPhase::Lab:       Interval = GS->bPowerOn || GS->MissionVersion == 0 ? 1.1f : 2.2f; break;
+	case ERunPhase::Roof:      Interval = 1.6f; break;
+	case ERunPhase::Boss:      Interval = 5.f; break;
+	case ERunPhase::Escape:    Interval = 1.4f; break;
+	default: break;
+	}
 
 	// Rules director: squeeze a squad that is cruising, ease off one that is bleeding.
 	TArray<ADawnRunCharacter*> Players;
@@ -378,26 +885,33 @@ float ADawnRunGameMode::CurrentSpawnInterval() const
 	if (Downed > 0) { Interval *= 1.6f; }
 	else if (HealthPct > 0.75f) { Interval *= 0.7f; }
 
-	// Bigger squads, bigger hordes.
-	return Interval / (1.f + 0.3f * (Players.Num() - 1));
+	// Bigger squads, bigger hordes; the horde plan scales it.
+	return Interval / (1.f + 0.3f * (Players.Num() - 1)) / FMath::Clamp(Intensity, 0.5f, 1.5f);
 }
 
 EZombieType ADawnRunGameMode::RollZombieType() const
 {
-	const float R = FMath::FRand();
-	if (RunTime > 45.f && R < 0.12f) { return EZombieType::Screamer; }
-	if (RunTime > 30.f && R < 0.40f) { return EZombieType::Runner; }
+	// Brutes are rare and capped: 1 at once (2 on Hard), never in the first 2 minutes.
+	EZombieType BruteType = EZombieType::Brute;
+	const int32 MaxBrutes = Difficulty == EDifficulty::Hard ? 2 : 1;
+	const bool bBruteOk = RunTime > 120.f && CountAlive(&BruteType) < MaxBrutes;
+	const float W[4] = { Mix[0], RunTime > 30.f ? Mix[1] : 0.f, RunTime > 45.f ? Mix[2] : 0.f, bBruteOk ? Mix[3] : 0.f };
+	const float Total = W[0] + W[1] + W[2] + W[3];
+	float R = FMath::FRand() * Total;
+	for (int32 i = 0; i < 4; ++i)
+	{
+		if (R < W[i]) { return EZombieType(i); }
+		R -= W[i];
+	}
 	return EZombieType::Walker;
 }
 
 void ADawnRunGameMode::TickDirector(float DeltaSeconds)
 {
-	int32 Alive = 0;
-	for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It) { Alive += It->IsDead() ? 0 : 1; }
+	const int32 Alive = CountAlive();
 	RunState()->ZombiesAlive = Alive;
 
 	// Dev telemetry every 10 s: are zombies moving and closing in?
-	static float LogTimer = 0.f;
 	LogTimer += DeltaSeconds;
 	if (LogTimer >= 10.f)
 	{
@@ -413,58 +927,56 @@ void ADawnRunGameMode::TickDirector(float DeltaSeconds)
 			for (ADawnRunCharacter* P : Ps) { Nearest = FMath::Min(Nearest, float(FVector::Dist(P->GetActorLocation(), It->GetActorLocation()))); }
 		}
 		extern int32 GDawnRunFailedMoves;
-		UE_LOG(LogDawnRun, Log, TEXT("Director: alive %d moving %d nearest %.0fcm failedMoves %d"), Alive, Moving, Nearest, GDawnRunFailedMoves);
+		UE_LOG(LogDawnRun, Log, TEXT("Director: phase %d alive %d moving %d nearest %.0fcm failedMoves %d clock %.0f"),
+			int32(RunState()->Phase), Alive, Moving, Nearest, GDawnRunFailedMoves, RunState()->SecondsToSunrise);
 	}
-	if (Alive >= MaxZombiesAlive || RunTime < 8.f) { return; }
+	if (Alive >= MaxZombiesAlive || RunTime < 8.f || RunState()->IsRest()) { return; }
 
 	SpawnAccumulator += DeltaSeconds;
-	const float Interval = CurrentSpawnInterval();
-	if (SpawnAccumulator < Interval) { return; }
+	if (SpawnAccumulator < CurrentSpawnInterval()) { return; }
 	SpawnAccumulator = 0.f;
 
 	TArray<ADawnRunCharacter*> Players;
 	GetPlayers(Players);
 	if (Players.Num() > 0)
 	{
-		SpawnZombie(Players[FMath::RandRange(0, Players.Num() - 1)]->GetActorLocation(), true);
+		SpawnZombie(Players[FMath::RandRange(0, Players.Num() - 1)]->GetActorLocation(), RollZombieType());
 	}
 }
 
-bool ADawnRunGameMode::SpawnZombie(const FVector& Near, bool bAnySpot)
+ADawnRunZombie* ADawnRunGameMode::SpawnZombie(const FVector& Near, EZombieType Type)
 {
 	TArray<ADawnRunMarker*> Spots = Markers(EMarkerKind::ZombieSpawn);
-	if (Spots.Num() == 0) { return false; }
+	if (Spots.Num() == 0) { return nullptr; }
 
-	// Every spawn source (director, screamer, extract surge) respects the cap.
-	int32 Alive = 0;
-	for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It) { Alive += It->IsDead() ? 0 : 1; }
-	if (Alive >= MaxZombiesAlive) { return false; }
+	// Every spawn source (director, screamer, boss, surges) respects the cap.
+	if (CountAlive() >= MaxZombiesAlive) { return nullptr; }
 
 	TArray<ADawnRunCharacter*> Players;
 	GetPlayers(Players);
 
-	// A good spot is out of reach of every player but not across the map from the one we target.
-	TArray<ADawnRunMarker*> Good;
+	// A good spot is out of every player's sight range, near the one we target, and on the same level (roof vs floor).
+	TArray<ADawnRunMarker*> Good, SameLevel;
 	for (ADawnRunMarker* S : Spots)
 	{
+		if (FMath::Abs(S->GetActorLocation().Z - Near.Z) > 350.f) { continue; }
+		SameLevel.Add(S);
 		bool bTooClose = false;
 		for (ADawnRunCharacter* P : Players)
 		{
 			if (FVector::Dist(P->GetActorLocation(), S->GetActorLocation()) < MinSpawnDistance) { bTooClose = true; break; }
 		}
-		const float DistToTarget = FVector::Dist(Near, S->GetActorLocation());
-		if (!bTooClose && (bAnySpot || DistToTarget <= MaxSpawnDistance)) { Good.Add(S); }
+		if (!bTooClose && FVector::Dist(Near, S->GetActorLocation()) <= MaxSpawnDistance) { Good.Add(S); }
 	}
-	if (Good.Num() == 0) { Good = Spots; }
+	if (Good.Num() == 0) { Good = SameLevel.Num() > 0 ? SameLevel : Spots; }
 
 	ADawnRunMarker* Spot = Good[FMath::RandRange(0, Good.Num() - 1)];
 	const FVector Jitter(FMath::FRandRange(-150.f, 150.f), FMath::FRandRange(-150.f, 150.f), 0.f);
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding;
-	ADawnRunZombie* Z = GetWorld()->SpawnActor<ADawnRunZombie>(Spot->GetActorLocation() + Jitter + FVector(0, 0, 100), FRotator::ZeroRotator, Params);
-	if (!Z) { return false; }
-	Z->InitType(RollZombieType());
-	return true;
+	ADawnRunZombie* Z = GetWorld()->SpawnActor<ADawnRunZombie>(Spot->GetActorLocation() + Jitter + FVector(0, 0, Type == EZombieType::Brute ? 160 : 100), FRotator::ZeroRotator, Params);
+	if (Z) { Z->InitType(Type); }
+	return Z;
 }
 
 void ADawnRunGameMode::RefillPickups()
@@ -483,4 +995,12 @@ void ADawnRunGameMode::RefillPickups()
 
 		ADawnRunPickup::SpawnTyped(GetWorld(), FMath::FRand() < 0.6f ? EPickupType::Ammo : EPickupType::Medkit, Spot->GetActorLocation() + FVector(0, 0, 60));
 	}
+}
+
+ADawnRunCharacter* ADawnRunGameMode::CureCarrier() const
+{
+	TArray<ADawnRunCharacter*> Players;
+	GetPlayers(Players);
+	for (ADawnRunCharacter* P : Players) { if (P->HasCure()) { return P; } }
+	return nullptr;
 }

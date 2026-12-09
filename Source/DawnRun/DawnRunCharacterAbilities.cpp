@@ -4,6 +4,7 @@
 #include "DawnRunAbilityActors.h"
 #include "DawnRunGameMode.h"
 #include "DawnRunGameState.h"
+#include "DawnRunUI.h"
 #include "DawnRunZombie.h"
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -11,6 +12,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/ConfigCacheIni.h"
 #include "TimerManager.h"
 
 float ADawnRunCharacter::ServerNow() const
@@ -66,6 +68,21 @@ void ADawnRunCharacter::Tick(float DeltaSeconds)
 	if (HasAuthority() && !IsOut() && ShoveCharges < 3.f)
 	{
 		ShoveCharges = FMath::Min(3.f, ShoveCharges + DeltaSeconds / 2.5f);   // one shove back every 2.5 s
+	}
+
+	// Seen-once cutscenes: a card this player has already watched votes to skip by itself.
+	const ADawnRunGameState* GS = GetWorld()->GetGameState<ADawnRunGameState>();
+	if (IsLocallyControlled() && GS && GS->CutsceneId != LastCutsceneSeen)
+	{
+		LastCutsceneSeen = GS->CutsceneId;
+		if (!LastCutsceneSeen.IsNone())
+		{
+			bool bSeen = false;
+			GConfig->GetBool(TEXT("DawnRun.SeenCutscenes"), *LastCutsceneSeen.ToString(), bSeen, GGameUserSettingsIni);
+			if (bSeen) { ServerVoteSkip(); }
+			GConfig->SetBool(TEXT("DawnRun.SeenCutscenes"), *LastCutsceneSeen.ToString(), true, GGameUserSettingsIni);
+			GConfig->Flush(false, GGameUserSettingsIni);
+		}
 	}
 }
 
@@ -233,6 +250,7 @@ void ADawnRunCharacter::Respawn(const FVector& Where)
 	if (!HasAuthority()) { return; }
 	TeleportTo(Where, GetActorRotation());
 	bDead = false;
+	DownCount = 0;
 	Health = MaxHealth * 0.5f;
 	OnRep_Health();
 	SetDowned(false);
@@ -246,4 +264,29 @@ void ADawnRunCharacter::DevExercise()
 	ServerAbility_Implementation();
 	ServerShove_Implementation();
 	if (bHasCure) { ServerCurePulse_Implementation(); ServerPassCure_Implementation(); }
+}
+
+// ---------- Cutscenes and Ask Vale ----------
+
+void ADawnRunCharacter::SkipPressed() { ServerVoteSkip(); }
+void ADawnRunCharacter::AskValePressed()
+{
+	// Opens the Ask Vale panel: four quick questions or 120 characters of free text.
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		DawnRunUI::OpenAskVale(PC, [WeakThis = TWeakObjectPtr<ADawnRunCharacter>(this)](const FString& Q)
+		{
+			if (WeakThis.IsValid()) { WeakThis->ServerAskVale(Q.Left(120)); }
+		});
+	}
+}
+
+void ADawnRunCharacter::ServerVoteSkip_Implementation()
+{
+	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnSkipVote(this); }
+}
+
+void ADawnRunCharacter::ServerAskVale_Implementation(const FString& Question)
+{
+	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnAskVale(this, Question.Left(120)); }
 }
