@@ -3,6 +3,7 @@
 #include "DawnRunTypes.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/Texture2D.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/SpectatorPawn.h"
@@ -118,15 +119,18 @@ void DawnRunUI::CutsceneText(FName Id, FString& OutTitle, FString& OutBody)
 
 void DawnRunUI::OpenAskVale(APlayerController* PC, TFunction<void(const FString&)> OnAsk)
 {
-	if (!PC || !GEngine || !GEngine->GameViewport) { return; }
+	// Each local player's own window (multi-window PIE has one per player).
+	UGameViewportClient* VC = PC && PC->GetLocalPlayer() ? PC->GetLocalPlayer()->ViewportClient.Get() : nullptr;
+	if (!VC) { return; }
 	static TSharedPtr<SWidget> Open;
 	if (Open.IsValid()) { return; }
 
 	TWeakObjectPtr<APlayerController> WeakPC = PC;
+	TWeakObjectPtr<UGameViewportClient> WeakVC = VC;
 	TSharedPtr<SEditableTextBox> Box;
-	auto Close = [WeakPC]()
+	auto Close = [WeakPC, WeakVC]()
 	{
-		if (Open.IsValid() && GEngine && GEngine->GameViewport) { GEngine->GameViewport->RemoveViewportWidgetContent(Open.ToSharedRef()); }
+		if (Open.IsValid() && WeakVC.IsValid()) { WeakVC->RemoveViewportWidgetContent(Open.ToSharedRef()); }
 		Open.Reset();
 		if (WeakPC.IsValid())
 		{
@@ -170,7 +174,7 @@ void DawnRunUI::OpenAskVale(APlayerController* PC, TFunction<void(const FString&
 			]
 		]
 	];
-	GEngine->GameViewport->AddViewportWidgetContent(Open.ToSharedRef(), 50);
+	VC->AddViewportWidgetContent(Open.ToSharedRef(), 50);
 	FInputModeGameAndUI Mode;
 	Mode.SetWidgetToFocus(Box);
 	Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);

@@ -484,8 +484,8 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 
 	RunTime += DeltaSeconds;
 	PhaseTime += DeltaSeconds;
-	// After 20 s of play the squad is locked in.
-	bRunStarted |= RunTime > 20.f;
+	// After 45 s of play (cutscenes not counted) the squad is locked in.
+	bRunStarted |= RunTime > 45.f;
 	GS->SecondsToSunrise = FMath::Max(0.f, GS->SecondsToSunrise - DeltaSeconds);
 	if (GS->SecondsToSunrise <= 0.f) { EndRun(false, TEXT("The sun came up. Nobody walks out of here now.")); return; }
 	if (GS->bCureDropped && GS->GetServerWorldTimeSeconds() >= GS->CureDropDeadline)

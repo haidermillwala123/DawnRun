@@ -139,6 +139,10 @@ void ADawnRunCharacter::NotifyControllerChanged()
 	APlayerController* PC = Cast<APlayerController>(Controller);
 	if (!PC || !PC->IsLocalController()) { return; }
 
+	// The menu leaves UI-only input on the viewport; take it back for play.
+	PC->SetInputMode(FInputModeGameOnly());
+	PC->bShowMouseCursor = false;
+
 	BuildInput();
 	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
 	{
