@@ -33,6 +33,20 @@ public:
 	// Nearest downed teammate within revive range, or null. Safe to call on any machine.
 	ADawnRunCharacter* FindReviveTarget() const;
 
+	int32 GetAmmoInMag() const { return AmmoInMag; }
+	int32 GetAmmoReserve() const { return AmmoReserve; }
+	bool IsReloading() const { return bReloading; }
+	float GetLastHitMarkerTime() const { return LastHitMarkerTime; }
+	bool WasLastHitKill() const { return bLastHitKill; }
+	float GetLastDamagedTime() const { return LastDamagedTime; }
+
+	// Server: pickups. Return false when the player is already full.
+	bool AddReserveAmmo(int32 Amount);
+	bool Heal(float Amount);
+
+	// Dev auto-run only: full health, not downed.
+	void SetHealthForDev() { SetDowned(false); Health = MaxHealth; }
+
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
 	float MaxHealth = 100.f;
 
@@ -44,6 +58,15 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
 	float WeaponRange = 10000.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
+	int32 MagSize = 30;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
+	int32 MaxReserve = 240;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
+	float ReloadSeconds = 1.6f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Revive")
 	float ReviveRange = 200.f;
@@ -75,6 +98,15 @@ protected:
 	UPROPERTY(Replicated)
 	float ReviveProgress = 0.f;
 
+	UPROPERTY(Replicated)
+	int32 AmmoInMag = 30;
+
+	UPROPERTY(Replicated)
+	int32 AmmoReserve = 120;
+
+	UPROPERTY(Replicated)
+	bool bReloading = false;
+
 	UFUNCTION()
 	void OnRep_Health();
 
@@ -85,6 +117,9 @@ protected:
 	void Move(const FInputActionValue& Value);
 	void Look(const FInputActionValue& Value);
 	void FirePressed();
+	void FireReleased();
+	void FireOnce();
+	void ReloadPressed();
 	void InteractPressed();
 	void InteractReleased();
 
@@ -93,6 +128,12 @@ protected:
 
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastFireFX(FVector_NetQuantize Start, FVector_NetQuantize End, bool bHitCharacter);
+
+	UFUNCTION(Server, Reliable)
+	void ServerReload();
+
+	UFUNCTION(Client, Unreliable)
+	void ClientConfirmHit(bool bKill);
 
 	UFUNCTION(Server, Reliable)
 	void ServerStartRevive();
@@ -119,6 +160,16 @@ private:
 	TObjectPtr<UInputAction> FireAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> InteractAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> ReloadAction;
+
+	void FinishReload();
+	FTimerHandle AutoFireTimer;
+	FTimerHandle ReloadTimer;
+	float LastHitMarkerTime = -100.f;
+	bool bLastHitKill = false;
+	float LastDamagedTime = -100.f;
+	float LastSeenHealth = 100.f;
 
 	TWeakObjectPtr<ADawnRunCharacter> ReviveTarget;
 	FTimerHandle ReviveTimer;

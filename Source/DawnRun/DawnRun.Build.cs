@@ -6,7 +6,7 @@ public class DawnRun : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] {
-			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "NetCore"
+			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "NetCore", "AIModule", "NavigationSystem"
 		});
 	}
 }

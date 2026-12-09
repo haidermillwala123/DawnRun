@@ -12,4 +12,7 @@ class DAWNRUN_API ADawnRunHUD : public AHUD
 
 public:
 	virtual void DrawHUD() override;
+
+private:
+	void Text(const FString& S, float X, float Y, const FLinearColor& Color, float Scale, bool bCenter);
 };

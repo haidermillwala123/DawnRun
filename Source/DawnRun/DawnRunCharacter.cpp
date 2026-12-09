@@ -1,6 +1,7 @@
 #include "DawnRunCharacter.h"
 
 #include "DawnRunGameMode.h"
+#include "DawnRunZombie.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -22,6 +23,8 @@
 ADawnRunCharacter::ADawnRunCharacter()
 {
 	GetCapsuleComponent()->InitCapsuleSize(40.f, 92.f);
+	// Shots trace the Visibility channel, so players must block it to be hit.
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	bUseControllerRotationYaw = true;
 
 	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
@@ -59,6 +62,9 @@ void ADawnRunCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME(ADawnRunCharacter, Health);
 	DOREPLIFETIME(ADawnRunCharacter, bDowned);
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, ReviveProgress, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, AmmoInMag, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, AmmoReserve, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, bReloading, COND_OwnerOnly);
 }
 
 // ---------- Input (built in code: no .uasset files to lock or merge) ----------
@@ -74,6 +80,7 @@ void ADawnRunCharacter::BuildInput()
 	JumpAction = NewObject<UInputAction>(this, TEXT("IA_Jump"));
 	FireAction = NewObject<UInputAction>(this, TEXT("IA_Fire"));
 	InteractAction = NewObject<UInputAction>(this, TEXT("IA_Interact"));
+	ReloadAction = NewObject<UInputAction>(this, TEXT("IA_Reload"));
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Default"));
 
@@ -97,6 +104,7 @@ void ADawnRunCharacter::BuildInput()
 	MappingContext->MapKey(JumpAction, EKeys::SpaceBar);
 	MappingContext->MapKey(FireAction, EKeys::LeftMouseButton);
 	MappingContext->MapKey(InteractAction, EKeys::F);
+	MappingContext->MapKey(ReloadAction, EKeys::R);
 }
 
 void ADawnRunCharacter::NotifyControllerChanged()
@@ -126,6 +134,8 @@ void ADawnRunCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	Input->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
 	Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
 	Input->BindAction(FireAction, ETriggerEvent::Started, this, &ADawnRunCharacter::FirePressed);
+	Input->BindAction(FireAction, ETriggerEvent::Completed, this, &ADawnRunCharacter::FireReleased);
+	Input->BindAction(ReloadAction, ETriggerEvent::Started, this, &ADawnRunCharacter::ReloadPressed);
 	Input->BindAction(InteractAction, ETriggerEvent::Started, this, &ADawnRunCharacter::InteractPressed);
 	Input->BindAction(InteractAction, ETriggerEvent::Completed, this, &ADawnRunCharacter::InteractReleased);
 }
@@ -149,7 +159,20 @@ void ADawnRunCharacter::Look(const FInputActionValue& Value)
 
 void ADawnRunCharacter::FirePressed()
 {
-	if (bDowned) { return; }
+	// Full auto while held.
+	FireOnce();
+	GetWorldTimerManager().SetTimer(AutoFireTimer, this, &ADawnRunCharacter::FireOnce, FireInterval, true);
+}
+
+void ADawnRunCharacter::FireReleased()
+{
+	GetWorldTimerManager().ClearTimer(AutoFireTimer);
+}
+
+void ADawnRunCharacter::FireOnce()
+{
+	if (bDowned || bReloading) { return; }
+	if (AmmoInMag <= 0) { FireReleased(); ReloadPressed(); return; }
 
 	const FVector Start = Camera->GetComponentLocation();
 	const FVector Direction = GetControlRotation().Vector();
@@ -162,15 +185,61 @@ void ADawnRunCharacter::FirePressed()
 	DrawShot(GunMesh->GetComponentLocation(), bHit ? Hit.ImpactPoint : End, bHit && Cast<ADawnRunCharacter>(Hit.GetActor()) != nullptr);
 
 	ServerFire(Start, Direction);
+
+	// Recoil kick: small, mostly vertical, a little random sideways.
+	AddControllerPitchInput(-0.35f);
+	AddControllerYawInput(FMath::FRandRange(-0.12f, 0.12f));
+}
+
+void ADawnRunCharacter::ReloadPressed()
+{
+	if (!bDowned && !bReloading && AmmoInMag < MagSize && AmmoReserve > 0) { ServerReload(); }
+}
+
+void ADawnRunCharacter::ServerReload_Implementation()
+{
+	if (bDowned || bReloading || AmmoInMag >= MagSize || AmmoReserve <= 0) { return; }
+	bReloading = true;
+	GetWorldTimerManager().SetTimer(ReloadTimer, this, &ADawnRunCharacter::FinishReload, ReloadSeconds, false);
+}
+
+void ADawnRunCharacter::FinishReload()
+{
+	const int32 Moved = FMath::Min(MagSize - AmmoInMag, AmmoReserve);
+	AmmoInMag += Moved;
+	AmmoReserve -= Moved;
+	bReloading = false;
+}
+
+bool ADawnRunCharacter::AddReserveAmmo(int32 Amount)
+{
+	if (AmmoReserve >= MaxReserve) { return false; }
+	AmmoReserve = FMath::Min(MaxReserve, AmmoReserve + Amount);
+	return true;
+}
+
+bool ADawnRunCharacter::Heal(float Amount)
+{
+	if (bDowned || Health >= MaxHealth) { return false; }
+	Health = FMath::Min(MaxHealth, Health + Amount);
+	OnRep_Health();
+	return true;
+}
+
+void ADawnRunCharacter::ClientConfirmHit_Implementation(bool bKill)
+{
+	LastHitMarkerTime = GetWorld()->GetTimeSeconds();
+	bLastHitKill = bKill;
 }
 
 void ADawnRunCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction)
 {
 	const float Now = GetWorld()->GetTimeSeconds();
-	if (bDowned || Now - LastFireTime < FireInterval * 0.9f) { return; }
+	if (bDowned || bReloading || AmmoInMag <= 0 || Now - LastFireTime < FireInterval * 0.9f) { return; }
 	// Reject shots that claim to start far from where this player actually is.
 	if (FVector::DistSquared(Start, Camera->GetComponentLocation()) > FMath::Square(200.f)) { return; }
 	LastFireTime = Now;
+	--AmmoInMag;
 
 	FHitResult Hit;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(DawnRunFire), true, this);
@@ -181,7 +250,16 @@ void ADawnRunCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVe
 	if (bHit && Hit.GetActor())
 	{
 		bHitCharacter = Cast<ADawnRunCharacter>(Hit.GetActor()) != nullptr;
-		UGameplayStatics::ApplyPointDamage(Hit.GetActor(), WeaponDamage, FVector(Direction), Hit, GetController(), this, UDamageType::StaticClass());
+		ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>();
+		const bool bFriendly = bHitCharacter && !(GM && GM->IsFriendlyFireOn());
+		if (!bFriendly)
+		{
+			UGameplayStatics::ApplyPointDamage(Hit.GetActor(), WeaponDamage, FVector(Direction), Hit, GetController(), this, UDamageType::StaticClass());
+		}
+		if (ADawnRunZombie* Zombie = Cast<ADawnRunZombie>(Hit.GetActor()))
+		{
+			ClientConfirmHit(Zombie->IsDead());
+		}
 	}
 	MulticastFireFX(GunMesh->GetComponentLocation(), bHit ? FVector(Hit.ImpactPoint) : End, bHitCharacter);
 }
@@ -218,7 +296,12 @@ void ADawnRunCharacter::SetDowned(bool bNewDowned)
 {
 	if (!HasAuthority() || bDowned == bNewDowned) { return; }
 	bDowned = bNewDowned;
-	if (bDowned) { CancelRevive(); }
+	if (bDowned)
+	{
+		CancelRevive();
+		GetWorldTimerManager().ClearTimer(ReloadTimer);
+		bReloading = false;
+	}
 	OnRep_Downed();
 
 	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>())
@@ -229,7 +312,9 @@ void ADawnRunCharacter::SetDowned(bool bNewDowned)
 
 void ADawnRunCharacter::OnRep_Health()
 {
-	// Hook for hit flash and screen blood (feel pack, day 3).
+	// Drives the HUD's red damage flash on the owning screen.
+	if (Health < LastSeenHealth && GetWorld()) { LastDamagedTime = GetWorld()->GetTimeSeconds(); }
+	LastSeenHealth = Health;
 }
 
 void ADawnRunCharacter::OnRep_Downed()
