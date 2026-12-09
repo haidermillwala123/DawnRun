@@ -19,6 +19,7 @@ ADawnRunMarker::ADawnRunMarker()
 	ZoneDisc->SetupAttachment(RootComponent);
 	ZoneDisc->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	ZoneDisc->CastShadow = false;
+	ZoneDisc->SetCanEverAffectNavigation(false);
 	if (Cylinder.Succeeded()) { ZoneDisc->SetStaticMesh(Cylinder.Object); }
 	ZoneDisc->SetHiddenInGame(true);
 }

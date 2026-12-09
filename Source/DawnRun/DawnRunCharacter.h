@@ -46,6 +46,8 @@ public:
 
 	// Dev auto-run only: full health, not downed.
 	void SetHealthForDev() { SetDowned(false); Health = MaxHealth; }
+	// Dev auto-shoot only: fire (or reload) at a world point through the real server path.
+	void DevShootAt(const FVector& Target);
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
 	float MaxHealth = 100.f;

@@ -1,6 +1,7 @@
 #include "DawnRunZombie.h"
 
 #include "AIController.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "DawnRunCharacter.h"
 #include "DawnRunGameMode.h"
 #include "Components/CapsuleComponent.h"
@@ -12,6 +13,8 @@
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
+
+int32 GDawnRunFailedMoves = 0;
 
 namespace
 {
@@ -51,6 +54,8 @@ ADawnRunZombie::ADawnRunZombie()
 	BodyMesh->SetRelativeLocation(FVector(0.f, 0.f, -15.f));
 	BodyMesh->SetRelativeScale3D(FVector(0.62f, 0.5f, 1.5f));
 	BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	// Tumbling corpse pieces must not keep rebuilding the dynamic navmesh.
+	BodyMesh->SetCanEverAffectNavigation(false);
 	if (Cylinder.Succeeded()) { BodyMesh->SetStaticMesh(Cylinder.Object); }
 
 	HeadMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HeadMesh"));
@@ -58,6 +63,7 @@ ADawnRunZombie::ADawnRunZombie()
 	HeadMesh->SetRelativeLocation(FVector(8.f, 0.f, 72.f));
 	HeadMesh->SetRelativeScale3D(FVector(0.32f));
 	HeadMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	HeadMesh->SetCanEverAffectNavigation(false);
 	if (Sphere.Succeeded()) { HeadMesh->SetStaticMesh(Sphere.Object); }
 }
 
@@ -141,7 +147,8 @@ void ADawnRunZombie::Think()
 		}
 		return;
 	}
-	AI->MoveToActor(Target, AttackRange * 0.6f, true, true, true);
+	const EPathFollowingRequestResult::Type R = AI->MoveToActor(Target, AttackRange * 0.6f, true, true, true);
+	if (R == EPathFollowingRequestResult::Failed) { ++GDawnRunFailedMoves; }
 }
 
 float ADawnRunZombie::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)

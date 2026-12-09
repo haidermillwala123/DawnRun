@@ -115,7 +115,22 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 
 	TickDirector(DeltaSeconds);
 
-	if (CVarDevAutoRun.GetValueOnGameThread() > 0)
+	if (CVarDevAutoRun.GetValueOnGameThread() == 2)
+	{
+		// Dev: every standing player fires at the nearest live zombie through the real server path.
+		for (ADawnRunCharacter* P : Players)
+		{
+			ADawnRunZombie* Nearest = nullptr;
+			float Best = FMath::Square(3000.f);
+			for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+			{
+				const float D = FVector::DistSquared(It->GetActorLocation(), P->GetActorLocation());
+				if (!It->IsDead() && D < Best) { Best = D; Nearest = *It; }
+			}
+			if (Nearest) { P->DevShootAt(Nearest->GetActorLocation() + FVector(0, 0, 40.f)); }
+		}
+	}
+	else if (CVarDevAutoRun.GetValueOnGameThread() == 1)
 	{
 		FVector Goal = FVector::ZeroVector;
 		if (GS->Phase == ERunPhase::FindKeycard)
@@ -258,6 +273,26 @@ void ADawnRunGameMode::TickDirector(float DeltaSeconds)
 	int32 Alive = 0;
 	for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It) { Alive += It->IsDead() ? 0 : 1; }
 	RunState()->ZombiesAlive = Alive;
+
+	// Dev telemetry every 10 s: are zombies moving and closing in?
+	static float LogTimer = 0.f;
+	LogTimer += DeltaSeconds;
+	if (LogTimer >= 10.f)
+	{
+		LogTimer = 0.f;
+		TArray<ADawnRunCharacter*> Ps;
+		GetPlayers(Ps);
+		int32 Moving = 0;
+		float Nearest = 1e9f;
+		for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+		{
+			if (It->IsDead()) { continue; }
+			Moving += It->GetVelocity().Size2D() > 20.f ? 1 : 0;
+			for (ADawnRunCharacter* P : Ps) { Nearest = FMath::Min(Nearest, float(FVector::Dist(P->GetActorLocation(), It->GetActorLocation()))); }
+		}
+		extern int32 GDawnRunFailedMoves;
+		UE_LOG(LogDawnRun, Log, TEXT("Director: alive %d moving %d nearest %.0fcm failedMoves %d"), Alive, Moving, Nearest, GDawnRunFailedMoves);
+	}
 	if (Alive >= MaxZombiesAlive || RunTime < 8.f) { return; }
 
 	SpawnAccumulator += DeltaSeconds;
@@ -277,6 +312,11 @@ bool ADawnRunGameMode::SpawnZombie(const FVector& Near, bool bAnySpot)
 {
 	TArray<ADawnRunMarker*> Spots = Markers(EMarkerKind::ZombieSpawn);
 	if (Spots.Num() == 0) { return false; }
+
+	// Every spawn source (director, screamer, extract surge) respects the cap.
+	int32 Alive = 0;
+	for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It) { Alive += It->IsDead() ? 0 : 1; }
+	if (Alive >= MaxZombiesAlive) { return false; }
 
 	TArray<ADawnRunCharacter*> Players;
 	GetPlayers(Players);

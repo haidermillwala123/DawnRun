@@ -22,6 +22,7 @@ ADawnRunPickup::ADawnRunPickup()
 	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
 	Mesh->SetupAttachment(Trigger);
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetCanEverAffectNavigation(false);
 	Mesh->SetRelativeScale3D(FVector(0.35f, 0.25f, 0.2f));
 	if (Cube.Succeeded()) { Mesh->SetStaticMesh(Cube.Object); }
 }

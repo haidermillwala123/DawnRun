@@ -41,6 +41,7 @@ ADawnRunCharacter::ADawnRunCharacter()
 	BodyMesh->SetRelativeScale3D(FVector(0.8f, 0.8f, 1.84f));
 	BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	BodyMesh->SetOwnerNoSee(true);
+	BodyMesh->SetCanEverAffectNavigation(false);
 	if (Cylinder.Succeeded()) { BodyMesh->SetStaticMesh(Cylinder.Object); }
 
 	GunMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("GunMesh"));
@@ -189,6 +190,13 @@ void ADawnRunCharacter::FireOnce()
 	// Recoil kick: small, mostly vertical, a little random sideways.
 	AddControllerPitchInput(-0.35f);
 	AddControllerYawInput(FMath::FRandRange(-0.12f, 0.12f));
+}
+
+void ADawnRunCharacter::DevShootAt(const FVector& Target)
+{
+	if (AmmoInMag <= 0) { ServerReload_Implementation(); return; }
+	const FVector Start = Camera->GetComponentLocation();
+	ServerFire_Implementation(Start, (Target - Start).GetSafeNormal());
 }
 
 void ADawnRunCharacter::ReloadPressed()
