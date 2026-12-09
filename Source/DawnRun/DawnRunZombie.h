@@ -26,6 +26,20 @@ public:
 	void InitType(EZombieType InType);
 
 	bool IsDead() const { return bDead; }
+	bool WasLastHitHeadshot() const { return bLastHitHeadshot; }
+	float GetHealthPct() const { return MaxHealth > 0.f ? Health / MaxHealth : 0.f; }
+	EZombieType GetZombieType() const { return Type; }
+
+	// Server: stunned zombies stand still and do not attack.
+	void Stun(float Seconds);
+	// Server: KITE's scan. Marked zombies take +50% damage and show through walls.
+	void Mark(float Seconds);
+	// Server: shove finisher, an instant kill.
+	void Finish(AController* Killer, const FVector& Direction);
+
+	// Server time until which this zombie is marked (any machine can compare to GameState server time).
+	UPROPERTY(Replicated)
+	float MarkedUntil = -1.f;
 
 protected:
 	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
@@ -52,7 +66,11 @@ private:
 	void ApplyLook();
 
 	FTimerHandle ThinkTimer;
+	void Die(AController* Killer, const FVector& HitDir, bool bHeadshot);
 	float Health = 75.f;
+	float MaxHealth = 75.f;
+	float StunnedUntil = -1.f;
+	bool bLastHitHeadshot = false;
 	float AttackDamage = 10.f;
 	float AttackInterval = 1.2f;
 	float LastAttackTime = -100.f;

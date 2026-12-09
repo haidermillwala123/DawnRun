@@ -42,6 +42,16 @@ public:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
 	FString ResultText;
 
+	// The cure cooler on the floor after its carrier went down: where, and the server time it is lost.
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
+	bool bCureDropped = false;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
+	float CureDropDeadline = 0.f;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
+	FVector_NetQuantize CureLocation = FVector::ZeroVector;
+
 	FString GetObjectiveText() const;
 	FString GetObjectiveLabel() const;
 };

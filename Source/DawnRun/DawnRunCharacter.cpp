@@ -2,6 +2,7 @@
 
 #include "DawnRunGameMode.h"
 #include "DawnRunZombie.h"
+#include "DawnRunGameState.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -53,6 +54,7 @@ ADawnRunCharacter::ADawnRunCharacter()
 	GunMesh->CastShadow = false;
 	if (Cube.Succeeded()) { GunMesh->SetStaticMesh(Cube.Object); }
 
+	PrimaryActorTick.bCanEverTick = true;
 	DefaultWalkSpeed = GetCharacterMovement()->MaxWalkSpeed;
 	Health = MaxHealth;
 }
@@ -66,6 +68,15 @@ void ADawnRunCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, AmmoInMag, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, AmmoReserve, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, bReloading, COND_OwnerOnly);
+	DOREPLIFETIME(ADawnRunCharacter, Hero);
+	DOREPLIFETIME(ADawnRunCharacter, bDead);
+	DOREPLIFETIME(ADawnRunCharacter, bHasCure);
+	DOREPLIFETIME(ADawnRunCharacter, SolAuraUntil);
+	DOREPLIFETIME(ADawnRunCharacter, BleedOutTime);
+	DOREPLIFETIME(ADawnRunCharacter, RespawnTime);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, AbilityReadyTime, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, CurePulseReadyTime, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, ShoveCharges, COND_OwnerOnly);
 }
 
 // ---------- Input (built in code: no .uasset files to lock or merge) ----------
@@ -82,6 +93,10 @@ void ADawnRunCharacter::BuildInput()
 	FireAction = NewObject<UInputAction>(this, TEXT("IA_Fire"));
 	InteractAction = NewObject<UInputAction>(this, TEXT("IA_Interact"));
 	ReloadAction = NewObject<UInputAction>(this, TEXT("IA_Reload"));
+	AbilityAction = NewObject<UInputAction>(this, TEXT("IA_Ability"));
+	ShoveAction = NewObject<UInputAction>(this, TEXT("IA_Shove"));
+	CurePulseAction = NewObject<UInputAction>(this, TEXT("IA_CurePulse"));
+	PassCureAction = NewObject<UInputAction>(this, TEXT("IA_PassCure"));
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Default"));
 
@@ -106,6 +121,11 @@ void ADawnRunCharacter::BuildInput()
 	MappingContext->MapKey(FireAction, EKeys::LeftMouseButton);
 	MappingContext->MapKey(InteractAction, EKeys::F);
 	MappingContext->MapKey(ReloadAction, EKeys::R);
+	MappingContext->MapKey(AbilityAction, EKeys::Q);
+	MappingContext->MapKey(ShoveAction, EKeys::V);
+	MappingContext->MapKey(ShoveAction, EKeys::RightMouseButton);
+	MappingContext->MapKey(CurePulseAction, EKeys::G);
+	MappingContext->MapKey(PassCureAction, EKeys::T);
 }
 
 void ADawnRunCharacter::NotifyControllerChanged()
@@ -137,6 +157,10 @@ void ADawnRunCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	Input->BindAction(FireAction, ETriggerEvent::Started, this, &ADawnRunCharacter::FirePressed);
 	Input->BindAction(FireAction, ETriggerEvent::Completed, this, &ADawnRunCharacter::FireReleased);
 	Input->BindAction(ReloadAction, ETriggerEvent::Started, this, &ADawnRunCharacter::ReloadPressed);
+	Input->BindAction(AbilityAction, ETriggerEvent::Started, this, &ADawnRunCharacter::AbilityPressed);
+	Input->BindAction(ShoveAction, ETriggerEvent::Started, this, &ADawnRunCharacter::ShovePressed);
+	Input->BindAction(CurePulseAction, ETriggerEvent::Started, this, &ADawnRunCharacter::CurePulsePressed);
+	Input->BindAction(PassCureAction, ETriggerEvent::Started, this, &ADawnRunCharacter::PassCurePressed);
 	Input->BindAction(InteractAction, ETriggerEvent::Started, this, &ADawnRunCharacter::InteractPressed);
 	Input->BindAction(InteractAction, ETriggerEvent::Completed, this, &ADawnRunCharacter::InteractReleased);
 }
@@ -172,7 +196,7 @@ void ADawnRunCharacter::FireReleased()
 
 void ADawnRunCharacter::FireOnce()
 {
-	if (bDowned || bReloading) { return; }
+	if (IsOut() || bReloading) { return; }
 	if (AmmoInMag <= 0) { FireReleased(); ReloadPressed(); return; }
 
 	const FVector Start = Camera->GetComponentLocation();
@@ -188,8 +212,9 @@ void ADawnRunCharacter::FireOnce()
 	ServerFire(Start, Direction);
 
 	// Recoil kick: small, mostly vertical, a little random sideways.
-	AddControllerPitchInput(-0.35f);
-	AddControllerYawInput(FMath::FRandRange(-0.12f, 0.12f));
+	const float Kick = GetHeroInfo().Recoil;
+	AddControllerPitchInput(-Kick);
+	AddControllerYawInput(FMath::FRandRange(-0.35f, 0.35f) * Kick);
 }
 
 void ADawnRunCharacter::DevShootAt(const FVector& Target)
@@ -208,7 +233,8 @@ void ADawnRunCharacter::ServerReload_Implementation()
 {
 	if (bDowned || bReloading || AmmoInMag >= MagSize || AmmoReserve <= 0) { return; }
 	bReloading = true;
-	GetWorldTimerManager().SetTimer(ReloadTimer, this, &ADawnRunCharacter::FinishReload, ReloadSeconds, false);
+	// The cure carrier reloads at half speed (GAME_DESIGN section 4).
+	GetWorldTimerManager().SetTimer(ReloadTimer, this, &ADawnRunCharacter::FinishReload, ReloadSeconds * (bHasCure ? 2.f : 1.f), false);
 }
 
 void ADawnRunCharacter::FinishReload()
@@ -219,10 +245,10 @@ void ADawnRunCharacter::FinishReload()
 	bReloading = false;
 }
 
-bool ADawnRunCharacter::AddReserveAmmo(int32 Amount)
+bool ADawnRunCharacter::AddReserveAmmo(int32 Mags)
 {
 	if (AmmoReserve >= MaxReserve) { return false; }
-	AmmoReserve = FMath::Min(MaxReserve, AmmoReserve + Amount);
+	AmmoReserve = FMath::Min(MaxReserve, AmmoReserve + Mags * MagSize);
 	return true;
 }
 
@@ -234,42 +260,56 @@ bool ADawnRunCharacter::Heal(float Amount)
 	return true;
 }
 
-void ADawnRunCharacter::ClientConfirmHit_Implementation(bool bKill)
+void ADawnRunCharacter::ClientConfirmHit_Implementation(bool bKill, bool bHeadshot)
 {
 	LastHitMarkerTime = GetWorld()->GetTimeSeconds();
 	bLastHitKill = bKill;
+	bLastHitHeadshot = bHeadshot;
+	// Kill kick: a small camera punch stands in for hit-stop (time dilation would slow every player).
+	if (bKill) { AddControllerPitchInput(-0.25f); }
 }
 
 void ADawnRunCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction)
 {
 	const float Now = GetWorld()->GetTimeSeconds();
-	if (bDowned || bReloading || AmmoInMag <= 0 || Now - LastFireTime < FireInterval * 0.9f) { return; }
+	if (IsOut() || bReloading || AmmoInMag <= 0 || Now - LastFireTime < FireInterval * 0.9f) { return; }
 	// Reject shots that claim to start far from where this player actually is.
 	if (FVector::DistSquared(Start, Camera->GetComponentLocation()) > FMath::Square(200.f)) { return; }
 	LastFireTime = Now;
 	--AmmoInMag;
 
-	FHitResult Hit;
+	const FHeroInfo& Info = GetHeroInfo();
+	ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>();
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(DawnRunFire), true, this);
-	const FVector End = Start + FVector(Direction) * WeaponRange;
-	const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+	bool bAnyZombie = false, bAnyKill = false, bAnyHead = false, bCenterHitChar = false;
+	FVector CenterEnd = Start + FVector(Direction) * Info.Range;
 
-	bool bHitCharacter = false;
-	if (bHit && Hit.GetActor())
+	// Each pellet gets its own spread cone (shotgun = 8 pellets, rifles = 1).
+	for (int32 i = 0; i < Info.Pellets; ++i)
 	{
-		bHitCharacter = Cast<ADawnRunCharacter>(Hit.GetActor()) != nullptr;
-		ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>();
+		const FVector Dir = Info.SpreadDeg > 0.f ? FMath::VRandCone(FVector(Direction), FMath::DegreesToRadians(Info.SpreadDeg)) : FVector(Direction);
+		const FVector End = Start + Dir * Info.Range;
+		FHitResult Hit;
+		const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+		if (i == 0) { CenterEnd = bHit ? FVector(Hit.ImpactPoint) : End; }
+		if (!bHit || !Hit.GetActor()) { continue; }
+
+		const bool bHitCharacter = Cast<ADawnRunCharacter>(Hit.GetActor()) != nullptr;
+		if (i == 0) { bCenterHitChar = bHitCharacter; }
 		const bool bFriendly = bHitCharacter && !(GM && GM->IsFriendlyFireOn());
 		if (!bFriendly)
 		{
-			UGameplayStatics::ApplyPointDamage(Hit.GetActor(), WeaponDamage, FVector(Direction), Hit, GetController(), this, UDamageType::StaticClass());
+			UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Info.Damage, Dir, Hit, GetController(), this, UDamageType::StaticClass());
 		}
 		if (ADawnRunZombie* Zombie = Cast<ADawnRunZombie>(Hit.GetActor()))
 		{
-			ClientConfirmHit(Zombie->IsDead());
+			bAnyZombie = true;
+			bAnyKill |= Zombie->IsDead();
+			bAnyHead |= Zombie->WasLastHitHeadshot();
 		}
 	}
-	MulticastFireFX(GunMesh->GetComponentLocation(), bHit ? FVector(Hit.ImpactPoint) : End, bHitCharacter);
+	if (bAnyZombie) { ClientConfirmHit(bAnyKill, bAnyHead); }
+	MulticastFireFX(GunMesh->GetComponentLocation(), CenterEnd, bCenterHitChar);
 }
 
 void ADawnRunCharacter::MulticastFireFX_Implementation(FVector_NetQuantize Start, FVector_NetQuantize End, bool bHitCharacter)
@@ -291,7 +331,7 @@ void ADawnRunCharacter::DrawShot(const FVector& Start, const FVector& End, bool 
 
 float ADawnRunCharacter::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
-	if (!HasAuthority() || bDowned || DamageAmount <= 0.f) { return 0.f; }
+	if (!HasAuthority() || IsOut() || DamageAmount <= 0.f) { return 0.f; }
 
 	const float Applied = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
 	Health = FMath::Clamp(Health - Applied, 0.f, MaxHealth);
@@ -309,6 +349,13 @@ void ADawnRunCharacter::SetDowned(bool bNewDowned)
 		CancelRevive();
 		GetWorldTimerManager().ClearTimer(ReloadTimer);
 		bReloading = false;
+		// Not revived in time = dead until the squad brings you back (GAME_DESIGN section 5).
+		BleedOutTime = ServerNow() + BleedOutSeconds;
+		GetWorldTimerManager().SetTimer(BleedTimer, this, &ADawnRunCharacter::BleedOut, BleedOutSeconds, false);
+	}
+	else
+	{
+		GetWorldTimerManager().ClearTimer(BleedTimer);
 	}
 	OnRep_Downed();
 
@@ -327,7 +374,8 @@ void ADawnRunCharacter::OnRep_Health()
 
 void ADawnRunCharacter::OnRep_Downed()
 {
-	GetCharacterMovement()->MaxWalkSpeed = bDowned ? 120.f : DefaultWalkSpeed;
+	GetCharacterMovement()->MaxWalkSpeed = bDead ? 0.f : (bDowned ? 120.f : DefaultWalkSpeed);
+	BodyMesh->SetVisibility(!bDead);
 	// Lay the stand-in body on its side so everyone can read "downed" at a glance.
 	BodyMesh->SetRelativeRotation(bDowned ? FRotator(90.f, 0.f, 0.f) : FRotator::ZeroRotator);
 	BodyMesh->SetRelativeLocation(bDowned ? FVector(0.f, 0.f, -60.f) : FVector::ZeroVector);
@@ -343,7 +391,7 @@ ADawnRunCharacter* ADawnRunCharacter::FindReviveTarget() const
 	for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
 	{
 		ADawnRunCharacter* Other = *It;
-		if (Other == this || !Other->IsDowned()) { continue; }
+		if (Other == this || !Other->IsDowned() || Other->IsDead()) { continue; }
 		const float DistSq = FVector::DistSquared(Other->GetActorLocation(), GetActorLocation());
 		if (DistSq <= BestDistSq) { Best = Other; BestDistSq = DistSq; }
 	}
@@ -355,7 +403,7 @@ void ADawnRunCharacter::InteractReleased() { ServerStopRevive(); }
 
 void ADawnRunCharacter::ServerStartRevive_Implementation()
 {
-	if (bDowned || ReviveTarget.IsValid()) { return; }
+	if (IsOut() || ReviveTarget.IsValid()) { return; }
 	ADawnRunCharacter* Target = FindReviveTarget();
 	if (!Target) { return; }
 
@@ -372,11 +420,17 @@ void ADawnRunCharacter::ServerStopRevive_Implementation()
 void ADawnRunCharacter::TickRevive()
 {
 	ADawnRunCharacter* Target = ReviveTarget.Get();
-	const bool bStillValid = Target && Target->IsDowned() && !bDowned
+	const bool bStillValid = Target && Target->IsDowned() && !Target->IsDead() && !IsOut()
 		&& FVector::DistSquared(Target->GetActorLocation(), GetActorLocation()) <= FMath::Square(ReviveRange * 1.25f);
 	if (!bStillValid) { CancelRevive(); return; }
 
-	ReviveProgress = FMath::Min(1.f, ReviveProgress + 0.1f / ReviveSeconds);
+	// Inside SOL's heal aura a revive takes 2 s instead of 4 s.
+	bool bAura = false;
+	for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
+	{
+		if (It->IsSolAuraActive() && FVector::Dist(It->GetActorLocation(), GetActorLocation()) <= 600.f) { bAura = true; break; }
+	}
+	ReviveProgress = FMath::Min(1.f, ReviveProgress + 0.1f / ReviveSeconds * (bAura ? 2.f : 1.f));
 	if (ReviveProgress >= 1.f)
 	{
 		Target->Health = ReviveHealth;

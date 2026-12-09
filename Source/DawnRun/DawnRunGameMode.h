@@ -21,12 +21,19 @@ public:
 	ADawnRunGameMode();
 
 	virtual void StartPlay() override;
+	virtual APawn* SpawnDefaultPawnFor_Implementation(AController* NewPlayer, AActor* StartSpot) override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	void OnPlayerDownedChanged(ADawnRunCharacter* Character);
 	void OnZombieKilled(ADawnRunZombie* Zombie, AController* Killer, bool bHeadshot);
 	void OnKeycardTaken(ADawnRunCharacter* Player);
 	void OnScream(ADawnRunZombie* Screamer);
+	bool OnCurePicked(ADawnRunCharacter* Player);
+	void OnCurePassed(ADawnRunCharacter* NewCarrier);
+	void OnPlayerDied(ADawnRunCharacter* Player);
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Run")
+	float CureDropSeconds = 25.f;
 
 	bool IsFriendlyFireOn() const { return bFriendlyFire; }
 
@@ -67,6 +74,8 @@ private:
 	EZombieType RollZombieType() const;
 	bool SpawnZombie(const FVector& Near, bool bAnySpot);
 	void RefillPickups();
+	void TryRespawn(TWeakObjectPtr<ADawnRunCharacter> Player);
+	ADawnRunCharacter* CureCarrier() const;
 
 	TWeakObjectPtr<ADawnRunMarker> HoldZone;
 	TWeakObjectPtr<ADawnRunMarker> ExitZone;

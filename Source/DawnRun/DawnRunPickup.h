@@ -21,6 +21,10 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 
 	void InitType(EPickupType InType);
+
+	// Spawns a pickup with its type set before it goes live (so a player standing there
+	// cannot grab it as the default type on the first overlap).
+	static ADawnRunPickup* SpawnTyped(UWorld* World, EPickupType InType, const FVector& Location);
 	EPickupType GetPickupType() const { return Type; }
 
 protected:

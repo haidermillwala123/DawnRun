@@ -2,6 +2,8 @@
 
 #include "DawnRunCharacter.h"
 #include "DawnRunGameState.h"
+#include "DawnRunZombie.h"
+#include "EngineUtils.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
@@ -73,8 +75,8 @@ void ADawnRunHUD::DrawHUD()
 	DrawLine(CX, CY + Gap, CX, CY + Gap + Len, Cross, 2.f);
 	if (Me && Now - Me->GetLastHitMarkerTime() < 0.15f)
 	{
-		const FLinearColor HM = Me->WasLastHitKill() ? Danger : Amber;
-		const float A = 7.f, B = 15.f;
+		const FLinearColor HM = Me->WasLastHitKill() ? Danger : (Me->WasLastHitHeadshot() ? OffWhite : Amber);
+		const float A = 7.f, B = Me->WasLastHitHeadshot() ? 20.f : 15.f;
 		DrawLine(CX - B, CY - B, CX - A, CY - A, HM, 2.5f);
 		DrawLine(CX + B, CY - B, CX + A, CY - A, HM, 2.5f);
 		DrawLine(CX - B, CY + B, CX - A, CY + A, HM, 2.5f);
@@ -116,6 +118,42 @@ void ADawnRunHUD::DrawHUD()
 			Text(FString::Printf(TEXT("%s  %dm"), *Label, FMath::RoundToInt(ToTarget.Size() / 100.f)), SX, SY + 14.f, Amber, 0.85f, true);
 		}
 
+		const float SNow = GS->GetServerWorldTimeSeconds();
+
+		// Marked zombies (KITE's scan): red diamonds through walls.
+		for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+		{
+			if (It->IsDead() || It->MarkedUntil <= SNow || !Me) { continue; }
+			const FVector P = It->GetActorLocation() + FVector(0, 0, 60.f);
+			if (FVector::DotProduct(P - Me->GetActorLocation(), Me->GetControlRotation().Vector()) <= 0.f) { continue; }
+			const FVector S = Project(P);
+			const float D = 7.f;
+			const FLinearColor MC(1.f, 0.2f, 0.15f, 0.9f);
+			DrawLine(S.X, S.Y - D, S.X + D, S.Y, MC, 2.f);
+			DrawLine(S.X + D, S.Y, S.X, S.Y + D, MC, 2.f);
+			DrawLine(S.X, S.Y + D, S.X - D, S.Y, MC, 2.f);
+			DrawLine(S.X - D, S.Y, S.X, S.Y - D, MC, 2.f);
+		}
+
+		// Teammate tags: hero name in hero colour, red when down, cure icon on the carrier.
+		for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
+		{
+			if (*It == Me || !Me || It->IsDead()) { continue; }
+			const FVector P = It->GetActorLocation() + FVector(0, 0, 120.f);
+			if (FVector::DotProduct(P - Me->GetActorLocation(), Me->GetControlRotation().Vector()) <= 0.f) { continue; }
+			const FVector S = Project(P);
+			const FString Tag = FString::Printf(TEXT("%s%s%s"), It->GetHeroInfo().Name, It->HasCure() ? TEXT("  [CURE]") : TEXT(""), It->IsDowned() ? TEXT("  DOWN") : TEXT(""));
+			Text(Tag, S.X, S.Y, It->IsDowned() ? Danger : It->GetHeroInfo().Color, 0.85f, true);
+		}
+
+		// Dropped cure countdown.
+		if (GS->bCureDropped)
+		{
+			const int32 Left = FMath::Max(0, FMath::CeilToInt(GS->CureDropDeadline - SNow));
+			DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.6f), CX - 260.f, H * 0.3f - 6.f, 520.f, 44.f);
+			Text(FString::Printf(TEXT("THE CURE IS ON THE FLOOR  %ds"), Left), CX, H * 0.3f, Danger, 1.4f, true);
+		}
+
 		// Alert banner for 4 seconds.
 		const float AlertAge = GS->GetServerWorldTimeSeconds() - GS->AlertTime;
 		if (!GS->Alert.IsEmpty() && AlertAge < 4.f)
@@ -131,6 +169,37 @@ void ADawnRunHUD::DrawHUD()
 	}
 
 	if (!Me) { return; }
+
+	const float SNow = GS ? GS->GetServerWorldTimeSeconds() : 0.f;
+	const FHeroInfo& Info = Me->GetHeroInfo();
+
+	// Bottom left, above health: hero, ability, shove charges.
+	{
+		const float X = 40.f, Y = H - 190.f;
+		DrawRect(Dim, X - 10.f, Y - 6.f, 300.f, 84.f);
+		Text(FString::Printf(TEXT("%s  /  %s"), Info.Name, Info.Weapon), X, Y, Info.Color, 1.1f, false);
+		const float AbilityLeft = Me->GetAbilityReadyTime() - SNow;
+		Text(AbilityLeft <= 0.f ? FString::Printf(TEXT("Q  %s  READY"), Info.Ability) : FString::Printf(TEXT("Q  %s  %ds"), Info.Ability, FMath::CeilToInt(AbilityLeft)),
+			X, Y + 28.f, AbilityLeft <= 0.f ? OffWhite : FLinearColor(1, 1, 1, 0.45f), 0.95f, false);
+		Text(TEXT("V  SHOVE"), X, Y + 52.f, OffWhite, 0.95f, false);
+		for (int32 i = 0; i < 3; ++i)
+		{
+			const float Fill = FMath::Clamp(Me->GetShoveCharges() - i, 0.f, 1.f);
+			DrawRect(FLinearColor(1, 1, 1, 0.15f), X + 100.f + i * 26.f, Y + 56.f, 20.f, 10.f);
+			DrawRect(Fill >= 1.f ? OffWhite : FLinearColor(1, 1, 1, 0.4f), X + 100.f + i * 26.f, Y + 56.f, 20.f * Fill, 10.f);
+		}
+	}
+
+	// Cure carrier panel.
+	if (Me->HasCure())
+	{
+		const float PulseLeft = Me->GetCurePulseReadyTime() - SNow;
+		const FLinearColor Ice(0.5f, 0.95f, 1.f);
+		DrawRect(Dim, CX - 220.f, H - 110.f, 440.f, 64.f);
+		Text(TEXT("YOU CARRY THE CURE"), CX, H - 104.f, Ice, 1.1f, true);
+		Text(PulseLeft <= 0.f ? TEXT("G  CURE PULSE READY     T  PASS") : FString::Printf(TEXT("G  CURE PULSE  %ds     T  PASS"), FMath::CeilToInt(PulseLeft)),
+			CX, H - 76.f, PulseLeft <= 0.f ? OffWhite : FLinearColor(1, 1, 1, 0.5f), 0.9f, true);
+	}
 
 	// Bottom left: health.
 	const float HealthPct = Me->GetMaxHealth() > 0.f ? Me->GetHealth() / Me->GetMaxHealth() : 0.f;
@@ -159,9 +228,14 @@ void ADawnRunHUD::DrawHUD()
 	}
 
 	// Downed and revive prompts.
-	if (Me->IsDowned())
+	if (Me->IsDead())
+	{
+		Text(FString::Printf(TEXT("YOU BLED OUT - BACK IN %ds"), FMath::Max(0, FMath::CeilToInt(Me->GetRespawnTime() - SNow))), CX, H * 0.68f, Danger, 1.4f, true);
+	}
+	else if (Me->IsDowned())
 	{
 		Text(TEXT("DOWNED - A TEAMMATE CAN REVIVE YOU"), CX, H * 0.68f, Danger, 1.4f, true);
+		Text(FString::Printf(TEXT("BLEEDING OUT  %ds"), FMath::Max(0, FMath::CeilToInt(Me->GetBleedOutTime() - SNow))), CX, H * 0.68f + 36.f, OffWhite, 1.f, true);
 	}
 	else if (Me->GetReviveProgress() > 0.f)
 	{

@@ -1,0 +1,249 @@
+// ADawnRunCharacter, part 2: hero abilities, shove and finisher, the cure, bleed-out and respawn.
+#include "DawnRunCharacter.h"
+
+#include "DawnRunAbilityActors.h"
+#include "DawnRunGameMode.h"
+#include "DawnRunGameState.h"
+#include "DawnRunZombie.h"
+#include "Camera/CameraComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "DrawDebugHelpers.h"
+#include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "TimerManager.h"
+
+float ADawnRunCharacter::ServerNow() const
+{
+	const AGameStateBase* GS = GetWorld() ? GetWorld()->GetGameState() : nullptr;
+	return GS ? GS->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f);
+}
+
+bool ADawnRunCharacter::IsSolAuraActive() const
+{
+	return !IsOut() && SolAuraUntil > ServerNow();
+}
+
+// ---------- Hero ----------
+
+void ADawnRunCharacter::SetHero(EHero NewHero)
+{
+	Hero = NewHero;
+	const FHeroInfo& Info = GetHeroInfo();
+	FireInterval = Info.FireInterval;
+	WeaponRange = Info.Range;
+	MagSize = Info.MagSize;
+	MaxReserve = Info.StartReserve * 2;
+	AmmoInMag = MagSize;
+	AmmoReserve = Info.StartReserve;
+	OnRep_Hero();
+}
+
+void ADawnRunCharacter::OnRep_Hero()
+{
+	const FHeroInfo& Info = GetHeroInfo();
+	FireInterval = Info.FireInterval;
+	WeaponRange = Info.Range;
+	MagSize = Info.MagSize;
+	ApplyHeroLook();
+}
+
+void ADawnRunCharacter::ApplyHeroLook()
+{
+	const FLinearColor C = GetHeroInfo().Color;
+	if (UMaterialInstanceDynamic* M = BodyMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), C * 0.6f); }
+	if (UMaterialInstanceDynamic* M = GunMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), C * 0.35f); }
+	// Shotgun reads chunky, marksman reads long.
+	const FVector GunScale = Hero == EHero::Anvil ? FVector(0.45f, 0.09f, 0.1f)
+		: Hero == EHero::Kite ? FVector(0.75f, 0.05f, 0.07f)
+		: Hero == EHero::Sol ? FVector(0.35f, 0.06f, 0.09f) : FVector(0.5f, 0.06f, 0.08f);
+	GunMesh->SetRelativeScale3D(GunScale);
+}
+
+void ADawnRunCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (HasAuthority() && !IsOut() && ShoveCharges < 3.f)
+	{
+		ShoveCharges = FMath::Min(3.f, ShoveCharges + DeltaSeconds / 2.5f);   // one shove back every 2.5 s
+	}
+}
+
+// ---------- Input ----------
+
+void ADawnRunCharacter::AbilityPressed() { if (!IsOut()) { ServerAbility(); } }
+void ADawnRunCharacter::ShovePressed() { if (!IsOut() && ShoveCharges >= 1.f) { ServerShove(); } }
+void ADawnRunCharacter::CurePulsePressed() { if (bHasCure && !IsOut()) { ServerCurePulse(); } }
+void ADawnRunCharacter::PassCurePressed() { if (bHasCure && !IsOut()) { ServerPassCure(); } }
+
+void ADawnRunCharacter::MulticastRing_Implementation(FVector_NetQuantize Where, float Radius, FColor Color)
+{
+	// shortcut: debug rings as ability FX until the Niagara feel pack lands
+	if (GetNetMode() == NM_DedicatedServer) { return; }
+	DrawDebugCircle(GetWorld(), FVector(Where) + FVector(0, 0, -80.f), Radius, 48, Color, false, 0.6f, 0, 6.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+	DrawDebugCircle(GetWorld(), FVector(Where) + FVector(0, 0, -80.f), Radius * 0.6f, 32, Color, false, 0.4f, 0, 3.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+}
+
+// ---------- Abilities (GAME_DESIGN section 6) ----------
+
+void ADawnRunCharacter::ServerAbility_Implementation()
+{
+	if (IsOut()) { return; }
+	const float Now = ServerNow();
+
+	// CINDER's second press blows the live bomb, at any time.
+	if (Hero == EHero::Cinder && ActiveBomb.IsValid())
+	{
+		ActiveBomb->Detonate();
+		ActiveBomb.Reset();
+		return;
+	}
+	if (Now < AbilityReadyTime) { return; }
+	AbilityReadyTime = Now + GetHeroInfo().AbilityCooldown;
+
+	switch (Hero)
+	{
+	case EHero::Sol:
+	{
+		// Heal aura: +30% health to everyone standing within 6 m, and faster revives for 6 s.
+		SolAuraUntil = Now + 6.f;
+		for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
+		{
+			if (!It->IsOut() && FVector::Dist(It->GetActorLocation(), GetActorLocation()) <= 600.f)
+			{
+				It->Heal(It->GetMaxHealth() * 0.3f);
+			}
+		}
+		MulticastRing(GetActorLocation(), 600.f, FColor(60, 220, 130));
+		break;
+	}
+	case EHero::Anvil:
+	{
+		// Shield wall 2.5 m ahead, facing where Anvil looks, for 6 s.
+		const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
+		const FVector Where = GetActorLocation() + Yaw.Vector() * 250.f + FVector(0, 0, 18.f);
+		FActorSpawnParameters P;
+		P.Owner = this;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		GetWorld()->SpawnActor<ADawnRunShield>(Where, Yaw, P);
+		break;
+	}
+	case EHero::Cinder:
+	{
+		FActorSpawnParameters P;
+		P.Owner = this;
+		P.Instigator = this;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FRotator Aim = GetControlRotation();
+		ActiveBomb = GetWorld()->SpawnActor<ADawnRunBomb>(Camera->GetComponentLocation() + Aim.Vector() * 60.f, Aim, P);
+		break;
+	}
+	case EHero::Kite:
+	{
+		// Scan pulse: zombies within 30 m are marked for 6 s (+50% damage, visible through walls).
+		for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+		{
+			if (FVector::Dist(It->GetActorLocation(), GetActorLocation()) <= 3000.f) { It->Mark(6.f); }
+		}
+		MulticastRing(GetActorLocation(), 3000.f, FColor(90, 170, 255));
+		break;
+	}
+	}
+}
+
+// ---------- Shove and finisher (GAME_DESIGN section 4a) ----------
+
+void ADawnRunCharacter::ServerShove_Implementation()
+{
+	if (IsOut() || ShoveCharges < 1.f) { return; }
+	ShoveCharges -= 1.f;
+
+	const FVector Forward = FRotator(0.f, GetControlRotation().Yaw, 0.f).Vector();
+	bool bFinisher = false;
+	for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+	{
+		ADawnRunZombie* Z = *It;
+		if (Z->IsDead()) { continue; }
+		const FVector To = Z->GetActorLocation() - GetActorLocation();
+		if (To.Size2D() > ShoveRange || FVector::DotProduct(To.GetSafeNormal2D(), Forward) < 0.35f) { continue; }
+
+		if (Z->GetHealthPct() < 0.2f)
+		{
+			// Finisher: instant kill, 1 bullet back, 1 s off cooldowns.
+			Z->Finish(GetController(), Forward);
+			AmmoInMag = FMath::Min(MagSize, AmmoInMag + 1);
+			ReduceCooldowns(1.f);
+			bFinisher = true;
+		}
+		else
+		{
+			Z->Stun(0.9f);
+			Z->LaunchCharacter(To.GetSafeNormal2D() * 700.f + FVector(0, 0, 180.f), true, true);
+		}
+	}
+	if (bFinisher) { ClientConfirmHit(true, false); }
+	MulticastRing(GetActorLocation() + Forward * ShoveRange * 0.5f, ShoveRange * 0.5f, FColor(240, 240, 240));
+}
+
+// ---------- The cure (GAME_DESIGN section 4) ----------
+
+void ADawnRunCharacter::ServerCurePulse_Implementation()
+{
+	const float Now = ServerNow();
+	if (!bHasCure || IsOut() || Now < CurePulseReadyTime) { return; }
+	CurePulseReadyTime = Now + CurePulseCooldown;
+	for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+	{
+		if (FVector::Dist(It->GetActorLocation(), GetActorLocation()) <= CurePulseRadius) { It->Stun(3.f); }
+	}
+	MulticastRing(GetActorLocation(), CurePulseRadius, FColor(130, 240, 255));
+}
+
+void ADawnRunCharacter::ServerPassCure_Implementation()
+{
+	if (!bHasCure || IsOut()) { return; }
+	ADawnRunCharacter* Best = nullptr;
+	float BestDist = 350.f;
+	for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
+	{
+		if (*It == this || It->IsOut() || !It->GetController()) { continue; }
+		const float D = FVector::Dist(It->GetActorLocation(), GetActorLocation());
+		if (D < BestDist) { BestDist = D; Best = *It; }
+	}
+	if (!Best) { return; }
+	bHasCure = false;
+	Best->SetHasCure(true);
+	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnCurePassed(Best); }
+}
+
+// ---------- Bleed-out and respawn (GAME_DESIGN section 5) ----------
+
+void ADawnRunCharacter::BleedOut()
+{
+	if (!HasAuthority() || !bDowned || bDead) { return; }
+	CancelRevive();
+	bDead = true;
+	RespawnTime = ServerNow() + 45.f;
+	OnRep_Downed();
+	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnPlayerDied(this); }
+}
+
+void ADawnRunCharacter::Respawn(const FVector& Where)
+{
+	if (!HasAuthority()) { return; }
+	TeleportTo(Where, GetActorRotation());
+	bDead = false;
+	Health = MaxHealth * 0.5f;
+	OnRep_Health();
+	SetDowned(false);
+	OnRep_Downed();
+	AmmoInMag = MagSize;
+	AmmoReserve = FMath::Max(AmmoReserve, MagSize * 2);
+}
+
+void ADawnRunCharacter::DevExercise()
+{
+	ServerAbility_Implementation();
+	ServerShove_Implementation();
+	if (bHasCure) { ServerCurePulse_Implementation(); ServerPassCure_Implementation(); }
+}

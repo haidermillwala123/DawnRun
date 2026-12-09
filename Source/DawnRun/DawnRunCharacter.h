@@ -2,12 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "DawnRunTypes.h"
 #include "DawnRunCharacter.generated.h"
 
 class UCameraComponent;
 class UStaticMeshComponent;
 class UInputAction;
 class UInputMappingContext;
+class ADawnRunBomb;
 struct FInputActionValue;
 
 // First-person player: move, look, hitscan fire, downed state and teammate revive.
@@ -28,6 +30,24 @@ public:
 	float GetHealth() const { return Health; }
 	float GetMaxHealth() const { return MaxHealth; }
 	bool IsDowned() const { return bDowned; }
+	bool IsDead() const { return bDead; }
+	bool IsOut() const { return bDowned || bDead; }
+	EHero GetHero() const { return Hero; }
+	const FHeroInfo& GetHeroInfo() const { return ::GetHeroInfo(Hero); }
+	bool HasCure() const { return bHasCure; }
+	float GetAbilityReadyTime() const { return AbilityReadyTime; }
+	float GetCurePulseReadyTime() const { return CurePulseReadyTime; }
+	float GetBleedOutTime() const { return BleedOutTime; }
+	float GetRespawnTime() const { return RespawnTime; }
+	float GetShoveCharges() const { return ShoveCharges; }
+	bool WasLastHitHeadshot() const { return bLastHitHeadshot; }
+	bool IsSolAuraActive() const;
+
+	// Server.
+	void SetHero(EHero NewHero);
+	void SetHasCure(bool bNew) { bHasCure = bNew; }
+	void Respawn(const FVector& Where);
+	void ReduceCooldowns(float Seconds) { AbilityReadyTime -= Seconds; CurePulseReadyTime -= Seconds; }
 	float GetReviveProgress() const { return ReviveProgress; }
 
 	// Nearest downed teammate within revive range, or null. Safe to call on any machine.
@@ -41,13 +61,15 @@ public:
 	float GetLastDamagedTime() const { return LastDamagedTime; }
 
 	// Server: pickups. Return false when the player is already full.
-	bool AddReserveAmmo(int32 Amount);
+	bool AddReserveAmmo(int32 Mags);
 	bool Heal(float Amount);
 
 	// Dev auto-run only: full health, not downed.
-	void SetHealthForDev() { SetDowned(false); Health = MaxHealth; }
+	void SetHealthForDev() { bDead = false; SetDowned(false); Health = MaxHealth; }
 	// Dev auto-shoot only: fire (or reload) at a world point through the real server path.
 	void DevShootAt(const FVector& Target);
+	// Dev auto-run only: press ability, shove, and (carrier) pulse then pass, through the server paths.
+	void DevExercise();
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
 	float MaxHealth = 100.f;
@@ -74,7 +96,19 @@ public:
 	float ReviveRange = 200.f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Revive")
-	float ReviveSeconds = 3.f;
+	float ReviveSeconds = 4.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Revive")
+	float BleedOutSeconds = 30.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Shove")
+	float ShoveRange = 260.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Cure")
+	float CurePulseRadius = 800.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Cure")
+	float CurePulseCooldown = 25.f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Revive")
 	float ReviveHealth = 30.f;
@@ -109,6 +143,37 @@ protected:
 	UPROPERTY(Replicated)
 	bool bReloading = false;
 
+	UPROPERTY(ReplicatedUsing = OnRep_Hero)
+	EHero Hero = EHero::Cinder;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Downed)
+	bool bDead = false;
+
+	UPROPERTY(Replicated)
+	bool bHasCure = false;
+
+	// All times below are server world time (GameState::GetServerWorldTimeSeconds on clients).
+	UPROPERTY(Replicated)
+	float AbilityReadyTime = 0.f;
+
+	UPROPERTY(Replicated)
+	float CurePulseReadyTime = 0.f;
+
+	UPROPERTY(Replicated)
+	float SolAuraUntil = -1.f;
+
+	UPROPERTY(Replicated)
+	float BleedOutTime = 0.f;
+
+	UPROPERTY(Replicated)
+	float RespawnTime = 0.f;
+
+	UPROPERTY(Replicated)
+	float ShoveCharges = 3.f;
+
+	UFUNCTION()
+	void OnRep_Hero();
+
 	UFUNCTION()
 	void OnRep_Health();
 
@@ -124,6 +189,25 @@ protected:
 	void ReloadPressed();
 	void InteractPressed();
 	void InteractReleased();
+	void AbilityPressed();
+	void ShovePressed();
+	void CurePulsePressed();
+	void PassCurePressed();
+
+	UFUNCTION(Server, Reliable)
+	void ServerAbility();
+
+	UFUNCTION(Server, Reliable)
+	void ServerShove();
+
+	UFUNCTION(Server, Reliable)
+	void ServerCurePulse();
+
+	UFUNCTION(Server, Reliable)
+	void ServerPassCure();
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastRing(FVector_NetQuantize Where, float Radius, FColor Color);
 
 	UFUNCTION(Server, Reliable)
 	void ServerFire(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction);
@@ -135,7 +219,7 @@ protected:
 	void ServerReload();
 
 	UFUNCTION(Client, Unreliable)
-	void ClientConfirmHit(bool bKill);
+	void ClientConfirmHit(bool bKill, bool bHeadshot);
 
 	UFUNCTION(Server, Reliable)
 	void ServerStartRevive();
@@ -149,6 +233,10 @@ private:
 	void SetDowned(bool bNewDowned);
 	void TickRevive();
 	void CancelRevive();
+	void BleedOut();
+	void ApplyHeroLook();
+	virtual void Tick(float DeltaSeconds) override;
+	float ServerNow() const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInputMappingContext> MappingContext;
@@ -164,6 +252,18 @@ private:
 	TObjectPtr<UInputAction> InteractAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> ReloadAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> AbilityAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> ShoveAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> CurePulseAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> PassCureAction;
+
+	TWeakObjectPtr<ADawnRunBomb> ActiveBomb;
+	FTimerHandle BleedTimer;
+	bool bLastHitHeadshot = false;
 
 	void FinishReload();
 	FTimerHandle AutoFireTimer;

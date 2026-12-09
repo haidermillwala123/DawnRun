@@ -71,6 +71,7 @@ void ADawnRunZombie::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ADawnRunZombie, Type);
+	DOREPLIFETIME(ADawnRunZombie, MarkedUntil);
 }
 
 void ADawnRunZombie::BeginPlay()
@@ -89,6 +90,7 @@ void ADawnRunZombie::InitType(EZombieType InType)
 	Type = InType;
 	const FZombieStats S = StatsFor(Type);
 	Health = S.Health;
+	MaxHealth = S.Health;
 	AttackDamage = S.Damage;
 	AttackInterval = S.Interval;
 	GetCharacterMovement()->MaxWalkSpeed = S.Speed * FMath::FRandRange(0.9f, 1.1f);
@@ -111,9 +113,10 @@ ADawnRunCharacter* ADawnRunZombie::PickTarget() const
 	float BestScore = TNumericLimits<float>::Max();
 	for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
 	{
-		if (!It->GetController()) { continue; }
-		// Standing players first; downed ones only if nobody is standing.
-		const float Score = FVector::DistSquared(It->GetActorLocation(), GetActorLocation()) + (It->IsDowned() ? 1e12f : 0.f);
+		if (!It->GetController() || It->IsDead()) { continue; }
+		// Standing players first; downed ones only if nobody is standing. Runners hunt the cure carrier.
+		float Score = FVector::DistSquared(It->GetActorLocation(), GetActorLocation()) + (It->IsDowned() ? 1e12f : 0.f);
+		if (Type == EZombieType::Runner && It->HasCure()) { Score *= 0.25f; }
 		if (Score < BestScore) { BestScore = Score; Best = *It; }
 	}
 	return Best;
@@ -122,6 +125,7 @@ ADawnRunCharacter* ADawnRunZombie::PickTarget() const
 void ADawnRunZombie::Think()
 {
 	if (bDead) { return; }
+	if (GetWorld()->GetTimeSeconds() < StunnedUntil) { return; }
 	ADawnRunCharacter* Target = PickTarget();
 	AAIController* AI = Cast<AAIController>(GetController());
 	if (!Target || !AI) { return; }
@@ -155,6 +159,12 @@ float ADawnRunZombie::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 {
 	if (!HasAuthority() || bDead) { return 0.f; }
 
+	// Radial damage (sticky bomb) gets its falloff from the engine.
+	if (DamageEvent.IsOfType(FRadialDamageEvent::ClassID))
+	{
+		DamageAmount = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+	}
+
 	bool bHeadshot = false;
 	FVector HitDir = GetActorForwardVector() * -1.f;
 	if (DamageEvent.IsOfType(FPointDamageEvent::ClassID))
@@ -165,21 +175,50 @@ float ADawnRunZombie::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 		HitDir = Point.ShotDirection;
 	}
 
-	const float Applied = DamageAmount * (bHeadshot ? HeadshotMultiplier : 1.f);
+	const bool bMarked = MarkedUntil > GetWorld()->GetTimeSeconds();
+	const float Applied = DamageAmount * (bHeadshot ? HeadshotMultiplier : 1.f) * (bMarked ? 1.5f : 1.f);
 	Health -= Applied;
+	bLastHitHeadshot = bHeadshot;
 
 	if (Health <= 0.f)
 	{
-		bDead = true;
-		GetWorldTimerManager().ClearTimer(ThinkTimer);
-		if (AAIController* AI = Cast<AAIController>(GetController())) { AI->StopMovement(); }
-		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		GetCharacterMovement()->DisableMovement();
-		if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnZombieKilled(this, EventInstigator, bHeadshot); }
-		MulticastDie(HitDir, bHeadshot);
-		SetLifeSpan(6.f);
+		UE_LOG(LogTemp, Log, TEXT("DawnRun zombie killed by %s (causer %s, instigator %s, %.0f dmg)"),
+			*GetNameSafe(DamageEvent.DamageTypeClass), *GetNameSafe(DamageCauser), *GetNameSafe(EventInstigator), Applied);
+		Die(EventInstigator, HitDir, bHeadshot);
 	}
 	return Applied;
+}
+
+void ADawnRunZombie::Die(AController* Killer, const FVector& HitDir, bool bHeadshot)
+{
+	if (bDead) { return; }
+	bDead = true;
+	Health = 0.f;
+	GetWorldTimerManager().ClearTimer(ThinkTimer);
+	if (AAIController* AI = Cast<AAIController>(GetController())) { AI->StopMovement(); }
+	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	GetCharacterMovement()->DisableMovement();
+	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnZombieKilled(this, Killer, bHeadshot); }
+	MulticastDie(HitDir, bHeadshot);
+	SetLifeSpan(6.f);
+}
+
+void ADawnRunZombie::Stun(float Seconds)
+{
+	if (bDead) { return; }
+	StunnedUntil = FMath::Max(StunnedUntil, GetWorld()->GetTimeSeconds() + Seconds);
+	if (AAIController* AI = Cast<AAIController>(GetController())) { AI->StopMovement(); }
+}
+
+void ADawnRunZombie::Mark(float Seconds)
+{
+	if (!bDead) { MarkedUntil = GetWorld()->GetTimeSeconds() + Seconds; }
+}
+
+void ADawnRunZombie::Finish(AController* Killer, const FVector& Direction)
+{
+	bLastHitHeadshot = false;
+	Die(Killer, Direction, false);
 }
 
 void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDirection, bool bHeadshot)

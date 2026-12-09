@@ -7,6 +7,8 @@
 #include "DawnRunPickup.h"
 #include "DawnRunZombie.h"
 #include "EngineUtils.h"
+#include "NavigationSystem.h"
+#include "Engine/DamageEvents.h"
 #include "TimerManager.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDawnRun, Log, All);
@@ -48,6 +50,12 @@ void ADawnRunGameMode::StartPlay()
 {
 	Super::StartPlay();
 
+	// The navmesh is generated at runtime; make sure it is complete before the first zombie paths.
+	if (UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()))
+	{
+		Nav->Build();
+	}
+
 	ADawnRunGameState* GS = RunState();
 	GS->SecondsToSunrise = RunSeconds;
 
@@ -56,10 +64,7 @@ void ADawnRunGameMode::StartPlay()
 	if (KeySpots.Num() > 0)
 	{
 		ADawnRunMarker* Spot = KeySpots[FMath::RandRange(0, KeySpots.Num() - 1)];
-		if (ADawnRunPickup* Key = GetWorld()->SpawnActor<ADawnRunPickup>(Spot->GetActorLocation() + FVector(0, 0, 60), FRotator::ZeroRotator))
-		{
-			Key->InitType(EPickupType::Keycard);
-		}
+		ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Keycard, Spot->GetActorLocation() + FVector(0, 0, 60));
 		UE_LOG(LogDawnRun, Log, TEXT("Keycard rolled at %s"), *Spot->GetName());
 	}
 	TArray<ADawnRunMarker*> Holds = Markers(EMarkerKind::HoldZone);
@@ -75,6 +80,26 @@ void ADawnRunGameMode::StartPlay()
 	PushAlert(TEXT("SUNRISE IN 10 MINUTES. FIND THE KEYCARD."));
 }
 
+APawn* ADawnRunGameMode::SpawnDefaultPawnFor_Implementation(AController* NewPlayer, AActor* StartSpot)
+{
+	APawn* Pawn = Super::SpawnDefaultPawnFor_Implementation(NewPlayer, StartSpot);
+	// shortcut: heroes go by join order (Cinder, Sol, Anvil, Kite) until the hero-select menu (day 9)
+	if (ADawnRunCharacter* C = Cast<ADawnRunCharacter>(Pawn))
+	{
+		const int32 Index = (GameState && NewPlayer->PlayerState) ? GameState->PlayerArray.IndexOfByKey(NewPlayer->PlayerState) : 0;
+		C->SetHero(static_cast<EHero>(FMath::Clamp(Index, 0, 3)));
+	}
+	return Pawn;
+}
+
+ADawnRunCharacter* ADawnRunGameMode::CureCarrier() const
+{
+	TArray<ADawnRunCharacter*> Players;
+	GetPlayers(Players);
+	for (ADawnRunCharacter* P : Players) { if (P->HasCure()) { return P; } }
+	return nullptr;
+}
+
 void ADawnRunGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -88,13 +113,18 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 	RunTime += DeltaSeconds;
 	GS->SecondsToSunrise = FMath::Max(0.f, GS->SecondsToSunrise - DeltaSeconds);
 	if (GS->SecondsToSunrise <= 0.f) { EndRun(false, TEXT("The sun came up. Nobody walks out of here now.")); return; }
+	if (GS->bCureDropped && GS->GetServerWorldTimeSeconds() >= GS->CureDropDeadline)
+	{
+		EndRun(false, TEXT("The cure cooler cracked open on the floor. Clean slate."));
+		return;
+	}
 
 	if (GS->Phase == ERunPhase::HoldLab && HoldZone.IsValid())
 	{
 		int32 Inside = 0;
 		for (ADawnRunCharacter* P : Players)
 		{
-			if (!P->IsDowned() && FVector::Dist2D(P->GetActorLocation(), HoldZone->GetActorLocation()) <= HoldZone->Radius) { ++Inside; }
+			if (!P->IsOut() && FVector::Dist2D(P->GetActorLocation(), HoldZone->GetActorLocation()) <= HoldZone->Radius) { ++Inside; }
 		}
 		if (Inside > 0)
 		{
@@ -105,9 +135,11 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 	}
 	else if (GS->Phase == ERunPhase::Extract && ExitZone.IsValid())
 	{
-		bool bAllIn = true;
+		// Everyone still alive must be standing in the exit, and someone must be carrying the cure.
+		bool bAllIn = CureCarrier() != nullptr;
 		for (ADawnRunCharacter* P : Players)
 		{
+			if (P->IsDead()) { continue; }
 			if (P->IsDowned() || FVector::Dist2D(P->GetActorLocation(), ExitZone->GetActorLocation()) > ExitZone->Radius) { bAllIn = false; break; }
 		}
 		if (bAllIn) { EndRun(true, FString::Printf(TEXT("Out with %d:%02d of dark to spare."), int32(GS->SecondsToSunrise) / 60, int32(GS->SecondsToSunrise) % 60)); return; }
@@ -145,7 +177,30 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 			Goal = HoldZone->GetActorLocation();
 			GS->HoldProgress = FMath::Min(1.f, GS->HoldProgress + DeltaSeconds * 9.f / HoldSeconds);
 		}
-		else if (ExitZone.IsValid()) { Goal = ExitZone->GetActorLocation(); }
+		else if (GS->Phase == ERunPhase::Extract)
+		{
+			// Exercise the cure drop once: down the carrier, then everyone runs to the cooler.
+			static bool bDropped = false;
+			if (!bDropped)
+			{
+				if (ADawnRunCharacter* C = CureCarrier())
+				{
+					bDropped = true;
+					UE_LOG(LogDawnRun, Log, TEXT("Dev: downing carrier %s"), C->GetHeroInfo().Name);
+					FDamageEvent E;
+					C->TakeDamage(1000.f, E, nullptr, this);
+					return;
+				}
+			}
+			Goal = GS->bCureDropped ? FVector(GS->CureLocation) : (ExitZone.IsValid() ? ExitZone->GetActorLocation() : FVector::ZeroVector);
+		}
+		static float ExerciseTimer = 0.f;
+		ExerciseTimer += DeltaSeconds;
+		if (ExerciseTimer > 2.f)
+		{
+			ExerciseTimer = 0.f;
+			for (ADawnRunCharacter* P : Players) { if (!P->IsOut()) { P->DevExercise(); } }
+		}
 		for (int32 i = 0; i < Players.Num() && !Goal.IsZero(); ++i)
 		{
 			Players[i]->SetHealthForDev();
@@ -169,7 +224,18 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 	else if (NewPhase == ERunPhase::Extract && ExitZone.IsValid())
 	{
 		GS->ObjectiveLocation = ExitZone->GetActorLocation();
-		PushAlert(TEXT("CURE READY. EVERYONE TO THE ROOF EXIT."));
+		// Hand the cooler to whoever is closest to the lab.
+		TArray<ADawnRunCharacter*> Ps;
+		GetPlayers(Ps);
+		ADawnRunCharacter* Carrier = nullptr;
+		float Best = TNumericLimits<float>::Max();
+		for (ADawnRunCharacter* P : Ps)
+		{
+			const float D = FVector::Dist(P->GetActorLocation(), HoldZone->GetActorLocation()) + (P->IsOut() ? 1e9f : 0.f);
+			if (D < Best) { Best = D; Carrier = P; }
+		}
+		if (Carrier) { Carrier->SetHasCure(true); }
+		PushAlert(TEXT("CURE READY. PROTECT THE CARRIER. EVERYONE TO THE EXIT."));
 		// The horde hears the lab doors open.
 		TArray<ADawnRunCharacter*> Players;
 		GetPlayers(Players);
@@ -204,15 +270,71 @@ void ADawnRunGameMode::OnPlayerDownedChanged(ADawnRunCharacter* Character)
 	TArray<ADawnRunCharacter*> Players;
 	GetPlayers(Players);
 	int32 Downed = 0;
-	for (ADawnRunCharacter* P : Players) { Downed += P->IsDowned() ? 1 : 0; }
+	for (ADawnRunCharacter* P : Players) { Downed += P->IsOut() ? 1 : 0; }
 
-	if (Character && Character->IsDowned() && Downed < Players.Num())
+	// A downed carrier drops the cure; the squad has 25 s to grab it.
+	ADawnRunGameState* GS = RunState();
+	if (Character && Character->IsDowned() && Character->HasCure())
+	{
+		Character->SetHasCure(false);
+		ADawnRunPickup* Cure = ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Cure, Character->GetActorLocation() + FVector(0, 0, -40.f));
+		UE_LOG(LogDawnRun, Log, TEXT("Cure dropped: pickup %s"), *GetNameSafe(Cure));
+		GS->bCureDropped = true;
+		GS->CureDropDeadline = GS->GetServerWorldTimeSeconds() + CureDropSeconds;
+		GS->CureLocation = Character->GetActorLocation();
+		GS->ObjectiveLocation = GS->CureLocation;
+		PushAlert(TEXT("THE CURE IS DOWN. 25 SECONDS TO PICK IT UP."));
+	}
+
+	if (Character && Character->IsDowned() && Downed < Players.Num() && !GS->bCureDropped)
 	{
 		PushAlert(TEXT("TEAMMATE DOWN. HOLD F NEXT TO THEM TO REVIVE."));
 	}
 	if (Players.Num() > 0 && Downed == Players.Num())
 	{
 		EndRun(false, TEXT("The whole squad went down."));
+	}
+}
+
+bool ADawnRunGameMode::OnCurePicked(ADawnRunCharacter* Player)
+{
+	ADawnRunGameState* GS = RunState();
+	if (!GS->bCureDropped || !Player) { return false; }
+	GS->bCureDropped = false;
+	Player->SetHasCure(true);
+	if (ExitZone.IsValid()) { GS->ObjectiveLocation = ExitZone->GetActorLocation(); }
+	PushAlert(TEXT("CURE RECOVERED. GET TO THE EXIT."));
+	return true;
+}
+
+void ADawnRunGameMode::OnCurePassed(ADawnRunCharacter*)
+{
+	PushAlert(TEXT("CURE PASSED"));
+}
+
+void ADawnRunGameMode::OnPlayerDied(ADawnRunCharacter* Player)
+{
+	PushAlert(TEXT("A TEAMMATE BLED OUT. BACK IN 45 SECONDS."));
+	FTimerHandle H;
+	GetWorldTimerManager().SetTimer(H, FTimerDelegate::CreateUObject(this, &ADawnRunGameMode::TryRespawn, TWeakObjectPtr<ADawnRunCharacter>(Player)), 45.f, false);
+	OnPlayerDownedChanged(Player);
+}
+
+void ADawnRunGameMode::TryRespawn(TWeakObjectPtr<ADawnRunCharacter> Player)
+{
+	ADawnRunGameState* GS = RunState();
+	if (!Player.IsValid() || !Player->IsDead() || GS->Phase == ERunPhase::Won || GS->Phase == ERunPhase::Lost) { return; }
+	// Come back next to a standing teammate.
+	TArray<ADawnRunCharacter*> Players;
+	GetPlayers(Players);
+	for (ADawnRunCharacter* P : Players)
+	{
+		if (!P->IsOut())
+		{
+			Player->Respawn(P->GetActorLocation() - P->GetActorForwardVector() * 150.f + FVector(0, 0, 50.f));
+			PushAlert(TEXT("TEAMMATE BACK IN THE FIGHT"));
+			return;
+		}
 	}
 }
 
@@ -359,9 +481,6 @@ void ADawnRunGameMode::RefillPickups()
 		}
 		if (bTaken || FMath::FRand() > 0.6f) { continue; }
 
-		if (ADawnRunPickup* P = GetWorld()->SpawnActor<ADawnRunPickup>(Spot->GetActorLocation() + FVector(0, 0, 60), FRotator::ZeroRotator))
-		{
-			P->InitType(FMath::FRand() < 0.6f ? EPickupType::Ammo : EPickupType::Medkit);
-		}
+		ADawnRunPickup::SpawnTyped(GetWorld(), FMath::FRand() < 0.6f ? EPickupType::Ammo : EPickupType::Medkit, Spot->GetActorLocation() + FVector(0, 0, 60));
 	}
 }
