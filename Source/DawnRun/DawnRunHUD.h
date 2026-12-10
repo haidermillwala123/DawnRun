@@ -19,4 +19,8 @@ private:
 	void Bar(float CX, float Y, float Width, float Pct, const FLinearColor& Color, const FString& Label);
 	// Returns true when a full-screen card (cutscene or end screen) was drawn.
 	bool DrawCards(class ADawnRunGameState* GS, float W, float H);
+
+	// Last Vale line and ping already heard, so each plays its sound once.
+	float HeardValeTime = -1.f;
+	float HeardPingTime = -1.f;
 };

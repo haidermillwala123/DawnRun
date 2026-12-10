@@ -3,6 +3,7 @@
 #include "DawnRunCharacter.h"
 #include "DawnRunGameState.h"
 #include "DawnRunUI.h"
+#include "DawnRunFX.h"
 #include "Engine/Texture2D.h"
 #include "DawnRunZombie.h"
 #include "EngineUtils.h"
@@ -251,9 +252,21 @@ void ADawnRunHUD::DrawHUD()
 		// Ask Vale map ping for 12 seconds.
 		if (Me && SNow - GS->PingTime < 12.f) { Diamond(FVector(GS->PingLocation) + FVector(0, 0, 80.f), TEXT("VALE"), FLinearColor(0.5f, 0.95f, 1.f), W, H); }
 
+		// Radio crackle when Vale starts a new line.
+		if (!GS->ValeLine.IsEmpty() && GS->ValeLineTime > HeardValeTime)
+		{
+			if (HeardValeTime >= 0.f) { DawnRunFX::Sound2D(GetWorld(), TEXT("S_Radio"), 0.7f); }
+			HeardValeTime = GS->ValeLineTime;
+		}
+
 		// Player pings for 8 seconds, and a marker over any teammate a Grabber holds.
 		for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It && Me; ++It)
 		{
+			if (It->GetPingTime() > HeardPingTime && SNow - It->GetPingTime() < 1.f)
+			{
+				HeardPingTime = It->GetPingTime();
+				DawnRunFX::Sound2D(GetWorld(), TEXT("S_Ping"), 0.8f);
+			}
 			const FHeroInfo& PInfo = It->GetHeroInfo();
 			if (SNow - It->GetPingTime() < 8.f)
 			{

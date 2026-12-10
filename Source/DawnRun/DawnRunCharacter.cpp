@@ -172,6 +172,7 @@ void ADawnRunCharacter::NotifyControllerChanged()
 	if (!PC || !PC->IsLocalController()) { return; }
 
 	Flashlight->SetCastShadows(true);
+	if (!AmbienceLoop) { AmbienceLoop = DawnRunFX::Loop2D(GetWorld(), TEXT("S_Amb_Night"), 0.6f); }
 
 	// The menu leaves UI-only input on the viewport; take it back for play.
 	PC->SetInputMode(FInputModeGameOnly());
@@ -273,7 +274,12 @@ void ADawnRunCharacter::DevShootAt(const FVector& Target)
 
 void ADawnRunCharacter::ReloadPressed()
 {
-	if (!bDowned && !bReloading && AmmoInMag < MagSize && AmmoReserve > 0) { ServerReload(); }
+	if (!bDowned && !bReloading && AmmoInMag < MagSize && AmmoReserve > 0)
+	{
+		static const TCHAR* ReloadSounds[] = { TEXT("S_Reload_Rifle"), TEXT("S_Reload_Rifle"), TEXT("S_Reload_Shotgun"), TEXT("S_Reload_Marksman") };
+		DawnRunFX::Sound2D(GetWorld(), ReloadSounds[FMath::Clamp(int32(Hero), 0, 3)], 0.7f);
+		ServerReload();
+	}
 }
 
 void ADawnRunCharacter::ServerReload_Implementation()
@@ -310,6 +316,7 @@ bool ADawnRunCharacter::Heal(float Amount)
 void ADawnRunCharacter::ClientConfirmHit_Implementation(bool bKill, bool bHeadshot)
 {
 	LastHitMarkerTime = GetWorld()->GetTimeSeconds();
+	DawnRunFX::Sound2D(GetWorld(), bKill ? TEXT("S_UI_Kill") : (bHeadshot ? TEXT("S_UI_HitHead") : TEXT("S_UI_Hit")));
 	bLastHitKill = bKill;
 	bLastHitHeadshot = bHeadshot;
 	// Kill kick: a small camera punch stands in for hit-stop (time dilation would slow every player).
@@ -370,6 +377,8 @@ void ADawnRunCharacter::DrawShot(const FVector& Start, const FVector& End, bool 
 	UWorld* World = GetWorld();
 	if (!World || World->GetNetMode() == NM_DedicatedServer) { return; }
 	DawnRunFX::Tracer(World, Start, End);
+	static const TCHAR* FireSounds[] = { TEXT("S_Fire_Rifle"), TEXT("S_Fire_SMG"), TEXT("S_Fire_Shotgun"), TEXT("S_Fire_Marksman") };
+	DawnRunFX::Sound(World, FireSounds[FMath::Clamp(int32(Hero), 0, 3)], Start, IsLocallyControlled() ? 0.8f : 1.f);
 
 	MuzzleLight->SetIntensity(14000.f);
 	GetWorldTimerManager().SetTimer(MuzzleTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { MuzzleLight->SetIntensity(0.f); }), 0.04f, false);

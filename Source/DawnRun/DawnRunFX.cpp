@@ -1,6 +1,9 @@
 #include "DawnRunFX.h"
 
+#include "Components/AudioComponent.h"
 #include "Components/DecalComponent.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundBase.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -26,6 +29,11 @@ namespace
 	}
 
 	bool IsCosmeticWorld(UWorld* World) { return World && World->GetNetMode() != NM_DedicatedServer; }
+
+	USoundBase* LoadSound(const FString& Name)
+	{
+		return Load<USoundBase>(*FString::Printf(TEXT("/Game/Audio/%s.%s"), *Name, *Name));
+	}
 
 	AStaticMeshActor* SpawnMesh(UWorld* World, const TCHAR* Mesh, const TCHAR* Material, const FTransform& Xf, float Life)
 	{
@@ -114,4 +122,28 @@ void DawnRunFX::BloodPool(UWorld* World, const FVector& Point, float Scale)
 	{
 		Splat(World, Hit, FMath::FRandRange(70.f, 100.f) * Scale);
 	}
+}
+
+void DawnRunFX::Sound(UWorld* World, const FString& Name, const FVector& At, float Volume, float Pitch, int32 Count)
+{
+	if (!IsCosmeticWorld(World)) { return; }
+	const FString Full = Count > 1 ? FString::Printf(TEXT("%s_%02d"), *Name, FMath::RandRange(1, Count)) : Name;
+	if (USoundBase* S = LoadSound(Full))
+	{
+		USoundAttenuation* Att = Load<USoundAttenuation>(TEXT("/Game/Audio/SA_World.SA_World"));
+		UGameplayStatics::PlaySoundAtLocation(World, S, At, Volume, Pitch * FMath::FRandRange(0.95f, 1.05f), 0.f, Att);
+	}
+}
+
+void DawnRunFX::Sound2D(UWorld* World, const FString& Name, float Volume, float Pitch)
+{
+	if (!IsCosmeticWorld(World)) { return; }
+	if (USoundBase* S = LoadSound(Name)) { UGameplayStatics::PlaySound2D(World, S, Volume, Pitch); }
+}
+
+UAudioComponent* DawnRunFX::Loop2D(UWorld* World, const FString& Name, float Volume)
+{
+	if (!IsCosmeticWorld(World)) { return nullptr; }
+	USoundBase* S = LoadSound(Name);
+	return S ? UGameplayStatics::SpawnSound2D(World, S, Volume, 1.f, 0.f, nullptr, false, false) : nullptr;
 }

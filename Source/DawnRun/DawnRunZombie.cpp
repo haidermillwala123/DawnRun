@@ -89,6 +89,10 @@ void ADawnRunZombie::BeginPlay()
 {
 	Super::BeginPlay();
 	ApplyLook();
+	if (GetNetMode() != NM_DedicatedServer)
+	{
+		GetWorldTimerManager().SetTimer(MoanTimer, this, &ADawnRunZombie::Moan, FMath::FRandRange(5.f, 9.f), true, FMath::FRandRange(0.5f, 6.f));
+	}
 	if (HasAuthority())
 	{
 		// Stagger brains so 30 zombies don't all think on the same frame.
@@ -117,6 +121,24 @@ void ADawnRunZombie::ApplyLook()
 	if (UMaterialInstanceDynamic* M = BodyMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), S.Body); }
 	if (UMaterialInstanceDynamic* M = HeadMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.45f, 0.42f, 0.36f)); }
 	SetActorScale3D(FVector(S.Scale));
+	if (!bRoared && (Type == EZombieType::Brute || Type == EZombieType::Boss))
+	{
+		bRoared = true;
+		DawnRunFX::Sound(GetWorld(), TEXT("S_Brute_Roar"), GetActorLocation(), 1.f, Type == EZombieType::Boss ? 0.65f : 0.85f);
+	}
+}
+
+void ADawnRunZombie::Moan()
+{
+	if (bDead) { GetWorldTimerManager().ClearTimer(MoanTimer); return; }
+	if (FMath::FRand() < 0.5f) { return; } // half the zombies stay quiet each beat, so a crowd is not a choir
+	const float Pitch = Type == EZombieType::Runner ? 1.2f : (Type == EZombieType::Brute || Type == EZombieType::Boss ? 0.7f : 1.f);
+	DawnRunFX::Sound(GetWorld(), TEXT("S_Zombie_Moan"), GetActorLocation(), 0.8f, Pitch, 6);
+}
+
+void ADawnRunZombie::MulticastScream_Implementation()
+{
+	DawnRunFX::Sound(GetWorld(), TEXT("S_Scream"), GetActorLocation(), 1.f, 1.35f);
 }
 
 ADawnRunCharacter* ADawnRunZombie::PickTarget() const
@@ -159,7 +181,7 @@ void ADawnRunZombie::Think()
 			AI->StopMovement();
 			FDamageEvent Event;
 			Held->TakeDamage(PinDps * 0.25f * ZombieDamageScale(), Event, AI, this); // Think runs every 0.25 s
-			if (FMath::FRand() < 0.3f) { MulticastAttack(); }
+			if (FMath::FRand() < 0.08f) { MulticastAttack(); } // about one snarl every 3 s while holding
 			return;
 		}
 	}
@@ -183,6 +205,7 @@ void ADawnRunZombie::Think()
 	if (Type == EZombieType::Screamer && !bScreamed && Dist < ScreamRange)
 	{
 		bScreamed = true;
+		MulticastScream();
 		if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnScream(this); }
 	}
 
@@ -304,6 +327,8 @@ void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDi
 		Piece->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		Piece->SetSimulatePhysics(true);
 	}
+	if (Type == EZombieType::Brute || Type == EZombieType::Boss) { DawnRunFX::Sound(GetWorld(), TEXT("S_Brute_Roar"), GetActorLocation(), 1.f, 0.6f); }
+	else { DawnRunFX::Sound(GetWorld(), TEXT("S_Zombie_Death"), GetActorLocation(), 0.9f, Type == EZombieType::Runner ? 1.15f : 1.f, 4); }
 	const FVector Dir = FVector(HitDirection);
 	BodyMesh->AddImpulse(Dir * 300.f + FVector(0, 0, 80.f), NAME_None, true);
 	// Limb pop: a headshot sends the head flying.
@@ -312,6 +337,13 @@ void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDi
 
 void ADawnRunZombie::MulticastAttack_Implementation()
 {
+	switch (Type)
+	{
+	case EZombieType::Brute:
+	case EZombieType::Boss:    DawnRunFX::Sound(GetWorld(), TEXT("S_Brute_Attack"), GetActorLocation(), 1.f, Type == EZombieType::Boss ? 0.7f : 1.f); break;
+	case EZombieType::Grabber: DawnRunFX::Sound(GetWorld(), TEXT("S_Grabber_Pin"), GetActorLocation(), 1.f, 1.1f); break;
+	default:                   DawnRunFX::Sound(GetWorld(), TEXT("S_Zombie_Attack"), GetActorLocation(), 0.9f, 1.f, 4); break;
+	}
 	// Lunge the head forward so a hit reads even without animation.
 	HeadMesh->SetRelativeLocation(FVector(28.f, 0.f, 66.f));
 	FTimerHandle Reset;

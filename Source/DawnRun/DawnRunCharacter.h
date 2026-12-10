@@ -147,6 +147,13 @@ protected:
 	TObjectPtr<class UPointLightComponent> MuzzleLight;
 	FTimerHandle MuzzleTimer;
 
+	// Night ambience bed for the local player.
+	UPROPERTY(Transient)
+	TObjectPtr<class UAudioComponent> AmbienceLoop;
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastBoom(FVector_NetQuantize Where);
+
 	UPROPERTY(ReplicatedUsing = OnRep_Health)
 	float Health = 100.f;
 

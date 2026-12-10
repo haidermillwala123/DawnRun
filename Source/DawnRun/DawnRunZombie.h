@@ -73,6 +73,14 @@ protected:
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastAttack();
 
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastScream();
+
+	// Client-side voice: idle moans on a timer, and one roar when a Brute or the boss shows up.
+	FTimerHandle MoanTimer;
+	bool bRoared = false;
+	void Moan();
+
 	void ApplyLook();
 
 	// Grabber: the player it holds, when it grabbed them, and when it may grab again (server only).

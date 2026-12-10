@@ -1,6 +1,7 @@
 #include "DawnRunAbilityActors.h"
 
 #include "DawnRunCharacter.h"
+#include "DawnRunFX.h"
 #include "DawnRunZombie.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -100,6 +101,7 @@ void ADawnRunBomb::MulticastExplode_Implementation(FVector_NetQuantize Where)
 {
 	// shortcut: debug sphere as the blast until the Niagara feel pack lands
 	Mesh->SetVisibility(false);
+	DawnRunFX::Sound(GetWorld(), TEXT("S_Explosion"), Where, 1.f, 1.f, 2);
 	if (GetNetMode() != NM_DedicatedServer)
 	{
 		DrawDebugSphere(GetWorld(), Where, Radius, 16, FColor(255, 120, 30), false, 0.35f, 0, 3.f);

@@ -2,6 +2,7 @@
 #include "DawnRunCharacter.h"
 
 #include "DawnRunAbilityActors.h"
+#include "DawnRunFX.h"
 #include "Kismet/GameplayStatics.h"
 #include "DawnRunGameMode.h"
 #include "DawnRunGameState.h"
@@ -94,11 +95,30 @@ void ADawnRunCharacter::Tick(float DeltaSeconds)
 // ---------- Input ----------
 
 void ADawnRunCharacter::AbilityPressed() { if (!IsOut() && !IsPinned()) { ServerAbility(); } }
-void ADawnRunCharacter::ShovePressed() { if (!IsOut() && !IsPinned() && ShoveCharges >= 1.f) { ServerShove(); } }
+void ADawnRunCharacter::ShovePressed()
+{
+	if (!IsOut() && !IsPinned() && ShoveCharges >= 1.f)
+	{
+		DawnRunFX::Sound2D(GetWorld(), TEXT("S_Shove"), 0.8f);
+		ServerShove();
+	}
+}
 
 // ---------- Ultimates ----------
 
-void ADawnRunCharacter::UltPressed() { if (!IsOut() && !IsPinned() && UltCharge >= 1.f) { ServerUlt(); } }
+void ADawnRunCharacter::UltPressed()
+{
+	if (!IsOut() && !IsPinned() && UltCharge >= 1.f)
+	{
+		DawnRunFX::Sound2D(GetWorld(), TEXT("S_Ult"), 0.8f);
+		ServerUlt();
+	}
+}
+
+void ADawnRunCharacter::MulticastBoom_Implementation(FVector_NetQuantize Where)
+{
+	DawnRunFX::Sound(GetWorld(), TEXT("S_Explosion"), Where, 1.f, 0.85f, 2);
+}
 
 void ADawnRunCharacter::ServerUlt_Implementation()
 {
@@ -174,6 +194,7 @@ void ADawnRunCharacter::Airstrike(FVector Where)
 	TArray<AActor*> Ignore;
 	for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It) { Ignore.Add(*It); }
 	UGameplayStatics::ApplyRadialDamage(this, 400.f, Where, 700.f, UDamageType::StaticClass(), Ignore, this, GetController(), true);
+	MulticastBoom(Where);
 	MulticastRing(Where, 700.f, FColor(255, 200, 60));
 }
 
