@@ -251,6 +251,23 @@ void ADawnRunHUD::DrawHUD()
 		// Ask Vale map ping for 12 seconds.
 		if (Me && SNow - GS->PingTime < 12.f) { Diamond(FVector(GS->PingLocation) + FVector(0, 0, 80.f), TEXT("VALE"), FLinearColor(0.5f, 0.95f, 1.f), W, H); }
 
+		// Player pings for 8 seconds, and a marker over any teammate a Grabber holds.
+		for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It && Me; ++It)
+		{
+			const FHeroInfo& PInfo = It->GetHeroInfo();
+			if (SNow - It->GetPingTime() < 8.f)
+			{
+				const FString PingLabel = It->IsPingOnZombie() ? FString::Printf(TEXT("%s: ZOMBIE"), PInfo.Name) : FString(PInfo.Name);
+				Diamond(It->GetPingSpot() + FVector(0, 0, 60.f), PingLabel, PInfo.Color, W, H);
+			}
+			if (It->IsPinned() && *It != Me) { Diamond(It->GetActorLocation() + FVector(0, 0, 110.f), FString::Printf(TEXT("%s IS PINNED"), PInfo.Name), Danger, W, H); }
+		}
+		if (Me && Me->IsPinned())
+		{
+			DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.55f), CX - 300.f, H * 0.62f - 6.f, 600.f, 40.f);
+			Text(TEXT("PINNED!  A teammate must shoot or shove it off"), CX, H * 0.62f, Danger, 1.2f, true);
+		}
+
 		// Dr. Vale's radio subtitles.
 		const float ValeAge = SNow - GS->ValeLineTime;
 		const float SubY = H - 190.f;
@@ -290,6 +307,12 @@ void ADawnRunHUD::DrawHUD()
 		Text(AbilityLeft <= 0.f ? FString::Printf(TEXT("Q  %s  READY"), Info.Ability) : FString::Printf(TEXT("Q  %s  %ds"), Info.Ability, FMath::CeilToInt(AbilityLeft)),
 			X, Y + 28.f, AbilityLeft <= 0.f ? OffWhite : FLinearColor(1, 1, 1, 0.45f), 0.95f, false);
 		Text(TEXT("V  SHOVE"), X, Y + 52.f, OffWhite, 0.95f, false);
+		// Ultimate charge, just above the box.
+		const float Ult = Me->GetUltCharge();
+		DrawRect(Dim, X - 10.f, Y - 40.f, 300.f, 28.f);
+		DrawRect(FLinearColor(Info.Color.R, Info.Color.G, Info.Color.B, 0.35f), X - 10.f, Y - 40.f, 300.f * Ult, 28.f);
+		Text(Ult >= 1.f ? FString::Printf(TEXT("X  %s  READY"), GetUltName(Me->GetHero())) : FString::Printf(TEXT("X  %s  %d%%"), GetUltName(Me->GetHero()), FMath::FloorToInt(Ult * 100.f)),
+			X, Y - 36.f, Ult >= 1.f ? Info.Color : FLinearColor(1, 1, 1, 0.6f), 0.95f, false);
 		for (int32 i = 0; i < 3; ++i)
 		{
 			const float Fill = FMath::Clamp(Me->GetShoveCharges() - i, 0.f, 1.f);

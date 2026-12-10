@@ -12,3 +12,6 @@ Build/
 .env
 .env.*
 !.env.example
+
+# Raw third-party downloads (Mixamo files may not be redistributed)
+ArtSource/

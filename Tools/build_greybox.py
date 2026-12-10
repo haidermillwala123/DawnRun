@@ -29,11 +29,33 @@ H = 4.0  # wall height
 T = 0.3  # wall thickness
 
 
+# Surface materials from Tools/build_materials.py, chosen by label prefix (first match wins).
+SURFACE_BY_PREFIX = [
+    ("Floor", "Floor"), ("Ceiling", "Concrete"), ("Wall", "Wall"), ("Corr", "Wall"), ("Room", "Wall"),
+    ("Yard", "Asphalt"), ("GroundEast", "Asphalt"), ("Fence", "Fence"), ("Wreck", "Metal"), ("YardCrate", "Metal"),
+    ("Cover", "Metal"), ("RoofVent", "Metal"), ("LiftCage", "Fence"), ("LiftBridge", "Metal"),
+    ("StairRamp", "Concrete"), ("RoofDeck", "Roof"), ("Parapet", "Concrete"), ("Helipad", "Concrete"),
+]
+SURFACES = {}
+
+
+def surface_for(label):
+    for prefix, surf in SURFACE_BY_PREFIX:
+        if label.startswith(prefix):
+            if surf not in SURFACES:
+                SURFACES[surf] = unreal.load_asset(f"/Game/Materials/MI_{surf}")
+            return SURFACES[surf]
+    return None
+
+
 def box(label, loc, size, folder="Geo", pitch=0.0):
     """Cube sized in metres (x, y, z), placed by its centre in metres."""
     a = eas.spawn_actor_from_class(unreal.StaticMeshActor, unreal.Vector(*[v * 100 for v in loc]), unreal.Rotator(pitch=pitch, yaw=0.0, roll=0.0))
     a.static_mesh_component.set_static_mesh(CUBE)
     a.set_actor_scale3d(unreal.Vector(*size))
+    mat = surface_for(label)
+    if mat:
+        a.static_mesh_component.set_material(0, mat)
     a.set_actor_label(label)
     a.set_folder_path(folder)
     return a
@@ -145,48 +167,68 @@ cover = [
 for i, (x, y, sx, sy) in enumerate(cover):
     box(f"Cover_{i}", (x, y, 0.55), (sx, sy, 1.1), "Cover")
 
-# ---------- Lights (movable, no bake; shadows off to keep the M4 cool) ----------
+# ---------- Lights: a hospital at night with failing power (movable, no bake; few shadows for the M4) ----------
 sky = eas.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0, 0, 500))
 sky.set_actor_label("SkyLight")
 sky.light_component.set_mobility(unreal.ComponentMobility.MOVABLE)
-sky.light_component.set_intensity(0.3)
-lights = [(x, y) for x in ROOM_X for y in (14, -14)] + [(x, 0) for x in (-35, -20, -5, 5, 20, 35)]
-outdoor = [(-62, 6, 6), (-50, -6, 6), (44, 15, 8), (48, -15, 6), (64, 10, 10), (74, -6, 10)]
-for i, (x, y) in enumerate(lights):
-    p = eas.spawn_actor_from_class(unreal.PointLight, unreal.Vector(x * 100, y * 100, 360))
-    p.set_actor_label(f"Light_{i}")
+sky.light_component.set_intensity(0.08)
+sky.light_component.set_light_color(unreal.LinearColor(0.35, 0.45, 0.7, 1))
+moon = eas.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 1000), unreal.Rotator(pitch=-35.0, yaw=40.0, roll=0.0))
+moon.set_actor_label("Moon")
+moon.light_component.set_mobility(unreal.ComponentMobility.MOVABLE)
+moon.light_component.set_intensity(0.25)
+moon.light_component.set_light_color(unreal.LinearColor(0.55, 0.65, 1.0, 1))
+moon.light_component.set_cast_shadows(False)
+
+
+def point(label, loc, intensity, radius, color, shadows=False):
+    p = eas.spawn_actor_from_class(unreal.PointLight, unreal.Vector(*[v * 100 for v in loc]))
+    p.set_actor_label(label)
     p.set_folder_path("Lights")
     lc = p.light_component
     lc.set_mobility(unreal.ComponentMobility.MOVABLE)
-    lc.set_intensity(400 if y == 0 else 600)
-    lc.set_attenuation_radius(1300)
-    lc.set_cast_shadows(i % 3 == 0)
-    lc.set_light_color(unreal.LinearColor(1.0, 0.85, 0.7, 1) if y else unreal.LinearColor(0.7, 0.85, 1.0, 1))
-for i, (x, y, z) in enumerate(outdoor):
-    p = eas.spawn_actor_from_class(unreal.PointLight, unreal.Vector(x * 100, y * 100, z * 100))
-    p.set_actor_label(f"OutLight_{i}")
-    p.set_folder_path("Lights")
-    lc = p.light_component
-    lc.set_mobility(unreal.ComponentMobility.MOVABLE)
-    lc.set_intensity(900)
-    lc.set_attenuation_radius(1800)
-    lc.set_cast_shadows(False)
-    lc.set_light_color(unreal.LinearColor(0.75, 0.8, 1.0, 1))
+    lc.set_intensity(intensity)
+    lc.set_attenuation_radius(radius)
+    lc.set_cast_shadows(shadows)
+    lc.set_light_color(unreal.LinearColor(*color, 1))
+    return p
+
+
+# Room lights: about half still work, flickery-warm; the rest of each room is flashlight territory.
+WARM, COOL, RED = (1.0, 0.78, 0.55), (0.65, 0.8, 1.0), (1.0, 0.08, 0.04)
+for i, x in enumerate(ROOM_X):
+    for y in (14, -14):
+        if (i + (y > 0)) % 2 == 0:
+            point(f"Light_{x}_{y}", (x, y, 3.6), 220, 1000, WARM, shadows=True)
+# Corridor: dim cool strips.
+for i, x in enumerate((-35, -20, -5, 5, 20, 35)):
+    point(f"CorrLight_{i}", (x, 0, 3.6), 120 if i % 2 else 60, 900, COOL)
+# Red emergency lights over every exit and the lab doors.
+for i, loc in enumerate([(-39, 0, 3.4), (39, 15, 3.4), (39, -15, 3.4), (10, 3.2, 3.4), (10, -3.2, 3.4), (44, 15, 6.5), (57.5, 0, 7.5)]):
+    point(f"Emergency_{i}", loc, 160, 700, RED)
+# Outside: sodium flood lights over the yard and the roof.
+for i, (x, y, z) in enumerate([(-62, 6, 6), (-50, -6, 6), (44, 15, 8), (48, -15, 6), (64, 10, 10), (74, -6, 10)]):
+    point(f"OutLight_{i}", (x, y, z), 500, 1700, (1.0, 0.72, 0.4))
+
 fog = eas.spawn_actor_from_class(unreal.ExponentialHeightFog, unreal.Vector(0, 0, 0))
 fog.set_actor_label("Fog")
-fog.component.set_fog_density(0.02)
+fc = fog.component
+fc.set_fog_density(0.045)
+fc.set_fog_height_falloff(0.3)
+fc.set_fog_inscattering_color(unreal.LinearColor(0.035, 0.045, 0.07, 1))
 
-# Fixed exposure so lit rooms don't blow out and dark ones stay dark.
+# Fixed exposure, set dark: lit pools read as lit and the rest as black. Grain and vignette for the horror look.
 pp = eas.spawn_actor_from_class(unreal.PostProcessVolume, unreal.Vector(0, 0, 200))
 pp.set_actor_label("PostProcess")
 pp.set_editor_property("unbound", True)
 s = pp.get_editor_property("settings")
-s.set_editor_property("override_auto_exposure_min_brightness", True)
-s.set_editor_property("auto_exposure_min_brightness", 2.5)
-s.set_editor_property("override_auto_exposure_max_brightness", True)
-s.set_editor_property("auto_exposure_max_brightness", 2.5)
-s.set_editor_property("override_vignette_intensity", True)
-s.set_editor_property("vignette_intensity", 0.6)
+for prop, val in [("auto_exposure_min_brightness", 1.0), ("auto_exposure_max_brightness", 1.0), ("vignette_intensity", 0.75),
+                  ("film_grain_intensity", 0.35), ("bloom_intensity", 0.9), ("color_saturation", unreal.Vector4(0.85, 0.85, 0.9, 1.0))]:
+    try:
+        s.set_editor_property(f"override_{prop}", True)
+        s.set_editor_property(prop, val)
+    except Exception as e:
+        unreal.log_warning(f"post-process {prop}: {e}")
 pp.set_editor_property("settings", s)
 
 # ---------- Players: by the wreck, facing the hospital ----------

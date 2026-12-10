@@ -75,6 +75,16 @@ protected:
 
 	void ApplyLook();
 
+	// Grabber: the player it holds, when it grabbed them, and when it may grab again (server only).
+	TWeakObjectPtr<class ADawnRunCharacter> Pinned;
+	float PinStart = 0.f;
+	float NextPinTime = 0.f;
+	void ReleasePin(float Cooldown);
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+public:
+	bool IsPinning() const { return Pinned.IsValid(); }
+protected:
+
 	FTimerHandle ThinkTimer;
 	float Health = 75.f;
 	float MaxHealth = 75.f;

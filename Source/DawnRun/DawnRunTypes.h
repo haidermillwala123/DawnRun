@@ -30,6 +30,7 @@ enum class EZombieType : uint8
 	Screamer,
 	Brute,
 	Boss,        // Subject Seven (ADawnRunBoss)
+	Grabber,     // pins one player in place until a teammate shoots or shoves it off (stretch goal 2)
 };
 
 UENUM(BlueprintType)
@@ -78,6 +79,13 @@ inline const FHeroInfo& GetHeroInfo(EHero Hero)
 		{ TEXT("KITE"), TEXT("SCOUT"), TEXT("SCAN PULSE"), FLinearColor(0.35f, 0.66f, 1.f), TEXT("MARKSMAN RIFLE"), 70.f, 0.4f, 1, 0.f, 15000.f, 10, 40, 1.1f, 15.f },
 	};
 	return Infos[FMath::Clamp(int32(Hero), 0, 3)];
+}
+
+// Ultimates (GAME_DESIGN Part B stretch goal 4), charged by kills and revives, fired with X.
+inline const TCHAR* GetUltName(EHero Hero)
+{
+	static const TCHAR* Names[] = { TEXT("AIRSTRIKE"), TEXT("LAST LIGHT"), TEXT("IRON LINE"), TEXT("DEADEYE") };
+	return Names[FMath::Clamp(int32(Hero), 0, 3)];
 }
 
 UENUM(BlueprintType)

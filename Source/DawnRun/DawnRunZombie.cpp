@@ -1,4 +1,5 @@
 #include "DawnRunZombie.h"
+#include "DawnRunFX.h"
 
 #include "AIController.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -30,12 +31,18 @@ namespace
 		case EZombieType::Brute:    return { 600.f, 140.f, 25.f, 1.6f, FLinearColor(0.30f, 0.10f, 0.12f), 1.45f };
 		// Subject Seven: health is set by the GameMode (30x Walker x difficulty).
 		case EZombieType::Boss:     return { 2250.f, 260.f, 20.f, 1.5f, FLinearColor(0.42f, 0.40f, 0.46f), 2.4f };
+		// Grabber: fast, frail (4 body shots), pale; its damage comes from the pin.
+		case EZombieType::Grabber:  return { 120.f, 400.f, 5.f, 1.2f, FLinearColor(0.42f, 0.38f, 0.32f), 0.95f };
 		default:                    return { 75.f, 170.f, 10.f, 1.3f, FLinearColor(0.12f, 0.16f, 0.11f), 1.0f };
 		}
 	}
 	constexpr float HeadshotMultiplier = 3.f;
 	constexpr float AttackRange = 170.f;
 	constexpr float ScreamRange = 2000.f;
+	// A pin does 8 damage a second and lets go after 8 s, so a solo player is never stuck forever.
+	constexpr float PinDps = 8.f;
+	constexpr float PinMaxSeconds = 8.f;
+	constexpr float PinCooldown = 9.f;
 }
 
 ADawnRunZombie::ADawnRunZombie()
@@ -141,8 +148,23 @@ void ADawnRunZombie::Think()
 	AAIController* AI = Cast<AAIController>(GetController());
 	if (!Target || !AI) { return; }
 
-	const float Dist = FVector::Dist(Target->GetActorLocation(), GetActorLocation());
 	const float Now = GetWorld()->GetTimeSeconds();
+
+	// Grabber holding someone: stay on them and hurt them until freed, downed or the pin times out.
+	if (ADawnRunCharacter* Held = Pinned.Get())
+	{
+		if (Held->IsOut() || Now - PinStart > PinMaxSeconds) { ReleasePin(PinCooldown); }
+		else
+		{
+			AI->StopMovement();
+			FDamageEvent Event;
+			Held->TakeDamage(PinDps * 0.25f * ZombieDamageScale(), Event, AI, this); // Think runs every 0.25 s
+			if (FMath::FRand() < 0.3f) { MulticastAttack(); }
+			return;
+		}
+	}
+
+	const float Dist = FVector::Dist(Target->GetActorLocation(), GetActorLocation());
 
 	// Brute charge: a short burst of speed when it gets in range.
 	if (Type == EZombieType::Brute)
@@ -167,6 +189,15 @@ void ADawnRunZombie::Think()
 	if (Dist <= AttackRange)
 	{
 		AI->StopMovement();
+		if (Type == EZombieType::Grabber && Now >= NextPinTime && !Target->IsOut() && !Target->IsPinned())
+		{
+			Pinned = Target;
+			PinStart = Now;
+			Target->SetPinnedBy(this);
+			MulticastAttack();
+			UE_LOG(LogTemp, Log, TEXT("DawnRun Grabber pinned %s"), Target->GetHeroInfo().Name);
+			return;
+		}
 		if (Now - LastAttackTime >= AttackInterval && !Target->IsDowned())
 		{
 			LastAttackTime = Now;
@@ -232,6 +263,7 @@ void ADawnRunZombie::Die(AController* Killer, const FVector& HitDir, bool bHeads
 	if (bDead) { return; }
 	bDead = true;
 	Health = 0.f;
+	ReleasePin(0.f);
 	GetWorldTimerManager().ClearTimer(ThinkTimer);
 	if (AAIController* AI = Cast<AAIController>(GetController())) { AI->StopMovement(); }
 	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -245,6 +277,7 @@ void ADawnRunZombie::Stun(float Seconds)
 {
 	if (bDead) { return; }
 	StunnedUntil = FMath::Max(StunnedUntil, GetWorld()->GetTimeSeconds() + Seconds);
+	ReleasePin(PinCooldown); // a teammate's shove knocks a Grabber off
 	if (AAIController* AI = Cast<AAIController>(GetController())) { AI->StopMovement(); }
 }
 
@@ -263,6 +296,8 @@ void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDi
 {
 	// shortcut: physics-tumbling stand-in pieces as the ragdoll; real skeletal ragdolls (cap 6-8) arrive with the Mixamo zombies
 	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	DawnRunFX::BloodPool(GetWorld(), GetActorLocation(), GetActorScale3D().X);
+	if (bHeadshot) { DawnRunFX::Blood(GetWorld(), GetActorLocation() + FVector(0, 0, 70.f) * GetActorScale3D().Z, FVector(HitDirection), 2.f); }
 	for (UStaticMeshComponent* Piece : { BodyMesh.Get(), HeadMesh.Get() })
 	{
 		Piece->SetCollisionProfileName(TEXT("PhysicsActor"));
@@ -284,4 +319,22 @@ void ADawnRunZombie::MulticastAttack_Implementation()
 	{
 		if (!bDead && HeadMesh) { HeadMesh->SetRelativeLocation(FVector(8.f, 0.f, 72.f)); }
 	}), 0.2f, false);
+}
+
+void ADawnRunZombie::ReleasePin(float Cooldown)
+{
+	if (ADawnRunCharacter* Held = Pinned.Get())
+	{
+		Held->SetPinnedBy(nullptr);
+		UE_LOG(LogTemp, Log, TEXT("DawnRun Grabber released %s (dead %d, held %.1fs)"), Held->GetHeroInfo().Name, bDead ? 1 : 0, GetWorld()->GetTimeSeconds() - PinStart);
+	}
+	Pinned = nullptr;
+	NextPinTime = GetWorld()->GetTimeSeconds() + Cooldown;
+}
+
+void ADawnRunZombie::EndPlay(const EEndPlayReason::Type Reason)
+{
+	// Never leave a player frozen if a Grabber is removed some way other than Die().
+	if (HasAuthority()) { ReleasePin(0.f); }
+	Super::EndPlay(Reason);
 }

@@ -4,6 +4,10 @@
 #include "DawnRunZombie.h"
 #include "DawnRunGameState.h"
 #include "Camera/CameraComponent.h"
+#include "Components/SpotLightComponent.h"
+#include "Components/PointLightComponent.h"
+#include "DawnRunFX.h"
+#include "Engine/OverlapResult.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DrawDebugHelpers.h"
@@ -54,6 +58,24 @@ ADawnRunCharacter::ADawnRunCharacter()
 	GunMesh->CastShadow = false;
 	if (Cube.Succeeded()) { GunMesh->SetStaticMesh(Cube.Object); }
 
+	Flashlight = CreateDefaultSubobject<USpotLightComponent>(TEXT("Flashlight"));
+	Flashlight->SetupAttachment(Camera);
+	Flashlight->SetRelativeLocation(FVector(72.f, 18.f, -12.f)); // ahead of the gun, so the beam does not light the gun itself
+	Flashlight->SetIntensity(9000.f);
+	Flashlight->SetAttenuationRadius(2600.f);
+	Flashlight->SetInnerConeAngle(12.f);
+	Flashlight->SetOuterConeAngle(26.f);
+	Flashlight->SetLightColor(FLinearColor(1.f, 0.95f, 0.85f));
+	Flashlight->SetCastShadows(false);
+
+	MuzzleLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("MuzzleLight"));
+	MuzzleLight->SetupAttachment(Camera);
+	MuzzleLight->SetRelativeLocation(FVector(70.f, 18.f, -14.f));
+	MuzzleLight->SetIntensity(0.f);
+	MuzzleLight->SetAttenuationRadius(900.f);
+	MuzzleLight->SetLightColor(FLinearColor(1.f, 0.7f, 0.35f));
+	MuzzleLight->SetCastShadows(false);
+
 	PrimaryActorTick.bCanEverTick = true;
 	DefaultWalkSpeed = GetCharacterMovement()->MaxWalkSpeed;
 	Health = MaxHealth;
@@ -77,6 +99,11 @@ void ADawnRunCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, AbilityReadyTime, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, CurePulseReadyTime, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, ShoveCharges, COND_OwnerOnly);
+	DOREPLIFETIME(ADawnRunCharacter, PinnedBy);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, UltCharge, COND_OwnerOnly);
+	DOREPLIFETIME(ADawnRunCharacter, PingSpot);
+	DOREPLIFETIME(ADawnRunCharacter, PingAt);
+	DOREPLIFETIME(ADawnRunCharacter, bPingZombie);
 }
 
 // ---------- Input (built in code: no .uasset files to lock or merge) ----------
@@ -99,6 +126,8 @@ void ADawnRunCharacter::BuildInput()
 	PassCureAction = NewObject<UInputAction>(this, TEXT("IA_PassCure"));
 	SkipAction = NewObject<UInputAction>(this, TEXT("IA_Skip"));
 	AskAction = NewObject<UInputAction>(this, TEXT("IA_AskVale"));
+	PingAction = NewObject<UInputAction>(this, TEXT("IA_Ping"));
+	UltAction = NewObject<UInputAction>(this, TEXT("IA_Ultimate"));
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Default"));
 
@@ -130,6 +159,9 @@ void ADawnRunCharacter::BuildInput()
 	MappingContext->MapKey(PassCureAction, EKeys::T);
 	MappingContext->MapKey(SkipAction, EKeys::Enter);
 	MappingContext->MapKey(AskAction, EKeys::H);
+	MappingContext->MapKey(PingAction, EKeys::Z);
+	MappingContext->MapKey(PingAction, EKeys::MiddleMouseButton);
+	MappingContext->MapKey(UltAction, EKeys::X);
 }
 
 void ADawnRunCharacter::NotifyControllerChanged()
@@ -138,6 +170,8 @@ void ADawnRunCharacter::NotifyControllerChanged()
 
 	APlayerController* PC = Cast<APlayerController>(Controller);
 	if (!PC || !PC->IsLocalController()) { return; }
+
+	Flashlight->SetCastShadows(true);
 
 	// The menu leaves UI-only input on the viewport; take it back for play.
 	PC->SetInputMode(FInputModeGameOnly());
@@ -173,10 +207,13 @@ void ADawnRunCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	Input->BindAction(InteractAction, ETriggerEvent::Completed, this, &ADawnRunCharacter::InteractReleased);
 	Input->BindAction(SkipAction, ETriggerEvent::Started, this, &ADawnRunCharacter::SkipPressed);
 	Input->BindAction(AskAction, ETriggerEvent::Started, this, &ADawnRunCharacter::AskValePressed);
+	Input->BindAction(PingAction, ETriggerEvent::Started, this, &ADawnRunCharacter::PingPressed);
+	Input->BindAction(UltAction, ETriggerEvent::Started, this, &ADawnRunCharacter::UltPressed);
 }
 
 void ADawnRunCharacter::Move(const FInputActionValue& Value)
 {
+	if (IsPinned()) { return; }
 	const FVector2D Axis = Value.Get<FVector2D>();
 	const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
 	AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::X), Axis.Y);
@@ -206,7 +243,7 @@ void ADawnRunCharacter::FireReleased()
 
 void ADawnRunCharacter::FireOnce()
 {
-	if (IsOut() || bReloading) { return; }
+	if (IsOut() || bReloading || IsPinned()) { return; }
 	if (AmmoInMag <= 0) { FireReleased(); ReloadPressed(); return; }
 
 	const FVector Start = Camera->GetComponentLocation();
@@ -282,7 +319,7 @@ void ADawnRunCharacter::ClientConfirmHit_Implementation(bool bKill, bool bHeadsh
 void ADawnRunCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction)
 {
 	const float Now = GetWorld()->GetTimeSeconds();
-	if (IsOut() || bReloading || AmmoInMag <= 0 || Now - LastFireTime < FireInterval * 0.9f) { return; }
+	if (IsOut() || IsPinned() || bReloading || AmmoInMag <= 0 || Now - LastFireTime < FireInterval * 0.9f) { return; }
 	// Reject shots that claim to start far from where this player actually is.
 	if (FVector::DistSquared(Start, Camera->GetComponentLocation()) > FMath::Square(200.f)) { return; }
 	LastFireTime = Now;
@@ -328,13 +365,26 @@ void ADawnRunCharacter::MulticastFireFX_Implementation(FVector_NetQuantize Start
 	DrawShot(Start, End, bHitCharacter);
 }
 
-void ADawnRunCharacter::DrawShot(const FVector& Start, const FVector& End, bool bHitCharacter) const
+void ADawnRunCharacter::DrawShot(const FVector& Start, const FVector& End, bool bHitCharacter)
 {
-	// shortcut: debug lines as tracers, replaced by Niagara in the feel pack (day 3)
 	UWorld* World = GetWorld();
 	if (!World || World->GetNetMode() == NM_DedicatedServer) { return; }
-	DrawDebugLine(World, Start, End, FColor(255, 200, 120), false, 0.06f, 0, 1.2f);
-	DrawDebugPoint(World, End, 10.f, bHitCharacter ? FColor::Red : FColor::White, false, 0.3f);
+	DawnRunFX::Tracer(World, Start, End);
+
+	MuzzleLight->SetIntensity(14000.f);
+	GetWorldTimerManager().SetTimer(MuzzleTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { MuzzleLight->SetIntensity(0.f); }), 0.04f, false);
+
+	// Blood when the shot ended on a zombie or a player.
+	TArray<FOverlapResult> Overlaps;
+	World->OverlapMultiByObjectType(Overlaps, End, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn), FCollisionShape::MakeSphere(25.f));
+	for (const FOverlapResult& O : Overlaps)
+	{
+		if (O.GetActor() && O.GetActor() != this && Cast<APawn>(O.GetActor()))
+		{
+			DawnRunFX::Blood(World, End, End - Start);
+			break;
+		}
+	}
 }
 
 // ---------- Health, downed ----------
@@ -454,6 +504,7 @@ void ADawnRunCharacter::TickRevive()
 		Target->Health = ReviveHealth;
 		Target->OnRep_Health();
 		Target->SetDowned(false);
+		AddUltCharge(0.15f);
 		CancelRevive();
 	}
 }

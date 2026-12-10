@@ -498,6 +498,18 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 	if (GS->IsRunOver()) { return; }
 	TickDirector(DeltaSeconds);
 
+	// Dev runs exercise the Grabber once, early, so they cover pin and release.
+	if (CVarDevAutoRun.GetValueOnGameThread() != 0 && !bDevGrabberSpawned && RunTime > 20.f)
+	{
+		bDevGrabberSpawned = true;
+		SpawnZombie(Players[0]->GetActorLocation(), EZombieType::Grabber);
+	}
+	if (CVarDevAutoRun.GetValueOnGameThread() != 0 && !bDevUltFired && RunTime > 30.f && !Players[0]->IsOut() && !Players[0]->IsPinned())
+	{
+		bDevUltFired = true;
+		Players[0]->DevFireUlt();
+	}
+
 	if (CVarDevAutoRun.GetValueOnGameThread() == 2)
 	{
 		// Dev: every standing player fires at the nearest live zombie through the real server path.
@@ -508,7 +520,9 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 			for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
 			{
 				const float D = FVector::DistSquared(It->GetActorLocation(), P->GetActorLocation());
-				if (!It->IsDead() && D < Best) { Best = D; Nearest = *It; }
+				// Ignore a Grabber until it holds someone: solo then shows the 8 s release, co-op the teammate rescue.
+				const bool bSkip = It->GetZombieType() == EZombieType::Grabber && !It->IsPinning();
+				if (!It->IsDead() && !bSkip && D < Best) { Best = D; Nearest = *It; }
 			}
 			if (Nearest) { P->DevShootAt(Nearest->GetActorLocation() + FVector(0, 0, 40.f)); }
 		}
@@ -761,7 +775,11 @@ void ADawnRunGameMode::OnZombieKilled(ADawnRunZombie* Zombie, AController* Kille
 {
 	ADawnRunGameState* GS = RunState();
 	GS->Kills++;
-	if (const ADawnRunCharacter* K = Killer ? Cast<ADawnRunCharacter>(Killer->GetPawn()) : nullptr) { ++KillsByHero[int32(K->GetHero())]; }
+	if (ADawnRunCharacter* K = Killer ? Cast<ADawnRunCharacter>(Killer->GetPawn()) : nullptr)
+	{
+		++KillsByHero[int32(K->GetHero())];
+		K->AddUltCharge(0.04f);
+	}
 
 	if (Zombie && Zombie->bDropsKeycard)
 	{
@@ -892,6 +910,13 @@ float ADawnRunGameMode::CurrentSpawnInterval() const
 EZombieType ADawnRunGameMode::RollZombieType() const
 {
 	// Brutes are rare and capped: 1 at once (2 on Hard), never in the first 2 minutes.
+	// Grabbers: after 90 s, a 7% roll, 1 at once (2 on Hard).
+	EZombieType GrabberType = EZombieType::Grabber;
+	if (RunTime > 90.f && CountAlive(&GrabberType) < (Difficulty == EDifficulty::Hard ? 2 : 1) && FMath::FRand() < 0.07f)
+	{
+		return EZombieType::Grabber;
+	}
+
 	EZombieType BruteType = EZombieType::Brute;
 	const int32 MaxBrutes = Difficulty == EDifficulty::Hard ? 2 : 1;
 	const bool bBruteOk = RunTime > 120.f && CountAlive(&BruteType) < MaxBrutes;
@@ -913,9 +938,12 @@ void ADawnRunGameMode::TickDirector(float DeltaSeconds)
 
 	// Dev telemetry every 10 s: are zombies moving and closing in?
 	LogTimer += DeltaSeconds;
+	++LogFrames;
 	if (LogTimer >= 10.f)
 	{
+		const float HostFps = LogFrames / LogTimer;
 		LogTimer = 0.f;
+		LogFrames = 0;
 		TArray<ADawnRunCharacter*> Ps;
 		GetPlayers(Ps);
 		int32 Moving = 0;
@@ -927,8 +955,8 @@ void ADawnRunGameMode::TickDirector(float DeltaSeconds)
 			for (ADawnRunCharacter* P : Ps) { Nearest = FMath::Min(Nearest, float(FVector::Dist(P->GetActorLocation(), It->GetActorLocation()))); }
 		}
 		extern int32 GDawnRunFailedMoves;
-		UE_LOG(LogDawnRun, Log, TEXT("Director: phase %d alive %d moving %d nearest %.0fcm failedMoves %d clock %.0f"),
-			int32(RunState()->Phase), Alive, Moving, Nearest, GDawnRunFailedMoves, RunState()->SecondsToSunrise);
+		UE_LOG(LogDawnRun, Log, TEXT("Director: phase %d alive %d moving %d nearest %.0fcm failedMoves %d clock %.0f fps %.0f"),
+			int32(RunState()->Phase), Alive, Moving, Nearest, GDawnRunFailedMoves, RunState()->SecondsToSunrise, HostFps);
 	}
 	if (Alive >= MaxZombiesAlive || RunTime < 8.f || RunState()->IsRest()) { return; }
 

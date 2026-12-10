@@ -131,6 +131,9 @@ private:
 	float PickupAccumulator = 0.f;
 	float RunTime = 0.f;
 	float LogTimer = 0.f;
+	int32 LogFrames = 0;
+	bool bDevGrabberSpawned = false;
+	bool bDevUltFired = false;
 	bool bIntroPlayed = false;
 	bool bLiftBurstDone = false;
 	bool bRunStarted = false;

@@ -32,6 +32,17 @@ public:
 	bool IsDowned() const { return bDowned; }
 	bool IsDead() const { return bDead; }
 	bool IsOut() const { return bDowned || bDead; }
+	// A Grabber holds this player: no moving, shooting or abilities until a teammate frees them.
+	bool IsPinned() const { return PinnedBy != nullptr; }
+	void SetPinnedBy(class ADawnRunZombie* Zombie); // server only
+	// Player ping (Z or middle mouse): where, server time, and whether it marked a zombie.
+	FVector GetPingSpot() const { return PingSpot; }
+	float GetPingTime() const { return PingAt; }
+	bool IsPingOnZombie() const { return bPingZombie; }
+	// Ultimate charge 0..1 (owner only). Kills add 4%, revives 15%.
+	float GetUltCharge() const { return UltCharge; }
+	void AddUltCharge(float Amount) { if (HasAuthority()) { UltCharge = FMath::Min(1.f, UltCharge + Amount); } }
+	void DevFireUlt();
 	EHero GetHero() const { return Hero; }
 	const FHeroInfo& GetHeroInfo() const { return ::GetHeroInfo(Hero); }
 	bool HasCure() const { return bHasCure; }
@@ -127,6 +138,15 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
 	TObjectPtr<UStaticMeshComponent> GunMesh;
 
+	// Weapon flashlight. Everyone sees everyone's beam; only your own casts shadows (M4 budget).
+	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
+	TObjectPtr<class USpotLightComponent> Flashlight;
+
+	// Muzzle flash: a point light that pops for one frame-ish per shot.
+	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
+	TObjectPtr<class UPointLightComponent> MuzzleLight;
+	FTimerHandle MuzzleTimer;
+
 	UPROPERTY(ReplicatedUsing = OnRep_Health)
 	float Health = 100.f;
 
@@ -172,6 +192,30 @@ protected:
 
 	UPROPERTY(Replicated)
 	float ShoveCharges = 3.f;
+
+	UPROPERTY(Replicated)
+	TObjectPtr<class ADawnRunZombie> PinnedBy;
+
+	UPROPERTY(Replicated)
+	float UltCharge = 0.f;
+
+	void UltPressed();
+	UFUNCTION(Server, Reliable)
+	void ServerUlt();
+	void Airstrike(FVector Where);
+
+	UPROPERTY(Replicated)
+	FVector_NetQuantize PingSpot = FVector::ZeroVector;
+
+	UPROPERTY(Replicated)
+	float PingAt = -100.f;
+
+	UPROPERTY(Replicated)
+	bool bPingZombie = false;
+
+	void PingPressed();
+	UFUNCTION(Server, Reliable)
+	void ServerPing(FVector_NetQuantize Where, bool bZombie);
 
 	UFUNCTION()
 	void OnRep_Hero();
@@ -242,7 +286,7 @@ protected:
 
 private:
 	void BuildInput();
-	void DrawShot(const FVector& Start, const FVector& End, bool bHitCharacter) const;
+	void DrawShot(const FVector& Start, const FVector& End, bool bHitCharacter);
 	void SetDowned(bool bNewDowned);
 	void TickRevive();
 	void CancelRevive();
@@ -277,6 +321,10 @@ private:
 	TObjectPtr<UInputAction> SkipAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> AskAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> PingAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> UltAction;
 
 	bool bInteracting = false;
 	int32 DownCount = 0;

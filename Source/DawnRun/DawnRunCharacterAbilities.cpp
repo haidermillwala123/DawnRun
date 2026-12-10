@@ -2,8 +2,10 @@
 #include "DawnRunCharacter.h"
 
 #include "DawnRunAbilityActors.h"
+#include "Kismet/GameplayStatics.h"
 #include "DawnRunGameMode.h"
 #include "DawnRunGameState.h"
+#include "Components/SpotLightComponent.h"
 #include "DawnRunUI.h"
 #include "DawnRunZombie.h"
 #include "Camera/CameraComponent.h"
@@ -65,6 +67,9 @@ void ADawnRunCharacter::ApplyHeroLook()
 void ADawnRunCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	// Other players' cameras have no controller here: aim their beam with the replicated view pitch.
+	if (!IsLocallyControlled()) { Flashlight->SetWorldRotation(GetBaseAimRotation()); }
+	Flashlight->SetVisibility(!IsOut());
 	if (HasAuthority() && !IsOut() && ShoveCharges < 3.f)
 	{
 		ShoveCharges = FMath::Min(3.f, ShoveCharges + DeltaSeconds / 2.5f);   // one shove back every 2.5 s
@@ -88,8 +93,126 @@ void ADawnRunCharacter::Tick(float DeltaSeconds)
 
 // ---------- Input ----------
 
-void ADawnRunCharacter::AbilityPressed() { if (!IsOut()) { ServerAbility(); } }
-void ADawnRunCharacter::ShovePressed() { if (!IsOut() && ShoveCharges >= 1.f) { ServerShove(); } }
+void ADawnRunCharacter::AbilityPressed() { if (!IsOut() && !IsPinned()) { ServerAbility(); } }
+void ADawnRunCharacter::ShovePressed() { if (!IsOut() && !IsPinned() && ShoveCharges >= 1.f) { ServerShove(); } }
+
+// ---------- Ultimates ----------
+
+void ADawnRunCharacter::UltPressed() { if (!IsOut() && !IsPinned() && UltCharge >= 1.f) { ServerUlt(); } }
+
+void ADawnRunCharacter::ServerUlt_Implementation()
+{
+	if (IsOut() || IsPinned() || UltCharge < 1.f) { return; }
+	UltCharge = 0.f;
+	UE_LOG(LogTemp, Log, TEXT("DawnRun %s fired %s"), GetHeroInfo().Name, GetUltName(Hero));
+
+	switch (Hero)
+	{
+	case EHero::Cinder:
+	{
+		// Airstrike: a warning ring where Cinder aims, then a big blast 1 s later.
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(DawnRunUlt), false, this);
+		const FVector Start = Camera->GetComponentLocation();
+		const FVector End = Start + GetControlRotation().Vector() * 6000.f;
+		const FVector Where = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params) ? Hit.ImpactPoint : End;
+		MulticastRing(Where, 700.f, FColor(255, 90, 30));
+		FTimerHandle T;
+		GetWorldTimerManager().SetTimer(T, FTimerDelegate::CreateWeakLambda(this, [this, Where]() { Airstrike(Where); }), 1.f, false);
+		break;
+	}
+	case EHero::Sol:
+	{
+		// Last Light: every downed teammate gets up at half health; everyone standing is healed to full.
+		for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
+		{
+			if (It->IsDead()) { continue; }
+			if (It->IsDowned())
+			{
+				It->Health = It->MaxHealth * 0.5f;
+				It->OnRep_Health();
+				It->SetDowned(false);
+			}
+			else { It->Heal(It->MaxHealth); }
+			MulticastRing(It->GetActorLocation(), 150.f, FColor(60, 220, 130));
+		}
+		break;
+	}
+	case EHero::Anvil:
+	{
+		// Iron Line: everything within 10 m is stunned for 4 s and thrown back (the boss only staggers).
+		for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+		{
+			const FVector To = It->GetActorLocation() - GetActorLocation();
+			if (It->IsDead() || To.Size() > 1000.f) { continue; }
+			const bool bBoss = It->GetZombieType() == EZombieType::Boss;
+			It->Stun(bBoss ? 1.f : 4.f);
+			if (!bBoss) { It->LaunchCharacter(To.GetSafeNormal2D() * 900.f + FVector(0, 0, 250.f), true, true); }
+		}
+		MulticastRing(GetActorLocation(), 1000.f, FColor(230, 235, 245));
+		break;
+	}
+	case EHero::Kite:
+	{
+		// Deadeye: every zombie within 60 m is marked for 10 s, and Kite's magazine is refilled.
+		for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+		{
+			if (FVector::Dist(It->GetActorLocation(), GetActorLocation()) <= 6000.f) { It->Mark(10.f); }
+		}
+		AmmoInMag = MagSize;
+		MulticastRing(GetActorLocation(), 6000.f, FColor(90, 170, 255));
+		break;
+	}
+	}
+}
+
+void ADawnRunCharacter::DevFireUlt() { UltCharge = 1.f; ServerUlt_Implementation(); }
+
+void ADawnRunCharacter::Airstrike(FVector Where)
+{
+	// Players are never hurt by it, friendly fire or not.
+	TArray<AActor*> Ignore;
+	for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It) { Ignore.Add(*It); }
+	UGameplayStatics::ApplyRadialDamage(this, 400.f, Where, 700.f, UDamageType::StaticClass(), Ignore, this, GetController(), true);
+	MulticastRing(Where, 700.f, FColor(255, 200, 60));
+}
+
+// ---------- Pings and pins (GAME_DESIGN Part B stretch goals 1 and 2) ----------
+
+void ADawnRunCharacter::PingPressed()
+{
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(DawnRunPing), false, this);
+	const FVector Start = Camera->GetComponentLocation();
+	if (GetWorld()->LineTraceSingleByChannel(Hit, Start, Start + GetControlRotation().Vector() * 8000.f, ECC_Visibility, Params))
+	{
+		ServerPing(Hit.ImpactPoint, Cast<ADawnRunZombie>(Hit.GetActor()) != nullptr);
+	}
+}
+
+void ADawnRunCharacter::ServerPing_Implementation(FVector_NetQuantize Where, bool bZombie)
+{
+	const float Now = ServerNow();
+	if (Now - PingAt < 1.f) { return; } // spam guard
+	PingSpot = Where;
+	PingAt = Now;
+	bPingZombie = bZombie;
+}
+
+void ADawnRunCharacter::SetPinnedBy(ADawnRunZombie* Zombie)
+{
+	if (!HasAuthority() || PinnedBy == Zombie) { return; }
+	PinnedBy = Zombie;
+	if (Zombie)
+	{
+		FireReleased();
+		GetCharacterMovement()->DisableMovement();
+	}
+	else if (!bDead)
+	{
+		GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+	}
+}
 void ADawnRunCharacter::CurePulsePressed() { if (bHasCure && !IsOut()) { ServerCurePulse(); } }
 void ADawnRunCharacter::PassCurePressed() { if (bHasCure && !IsOut()) { ServerPassCure(); } }
 
@@ -105,7 +228,7 @@ void ADawnRunCharacter::MulticastRing_Implementation(FVector_NetQuantize Where, 
 
 void ADawnRunCharacter::ServerAbility_Implementation()
 {
-	if (IsOut()) { return; }
+	if (IsOut() || IsPinned()) { return; }
 	const float Now = ServerNow();
 
 	// CINDER's second press blows the live bomb, at any time.
@@ -172,7 +295,7 @@ void ADawnRunCharacter::ServerAbility_Implementation()
 
 void ADawnRunCharacter::ServerShove_Implementation()
 {
-	if (IsOut() || ShoveCharges < 1.f) { return; }
+	if (IsOut() || IsPinned() || ShoveCharges < 1.f) { return; }
 	ShoveCharges -= 1.f;
 
 	const FVector Forward = FRotator(0.f, GetControlRotation().Yaw, 0.f).Vector();
