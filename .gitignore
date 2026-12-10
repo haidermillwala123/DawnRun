@@ -15,3 +15,4 @@ Build/
 
 # Raw third-party downloads (Mixamo files may not be redistributed)
 ArtSource/
+__pycache__/

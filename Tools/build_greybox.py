@@ -9,8 +9,15 @@ Layout (metres, x east, y north):
 - M4: two east doors. South door: an outdoor stair ramp (21.8 deg) to the roof deck. North door: a service lift
   and a bridge. One route gets a rubble blocker per run.
 - M5: a 23 x 40 m roof deck at 6 m (x 57..80) with the helipad and the boss arena.
+- Campus: one perimeter fence (x -120..84, y -45..45) round the yard, a street, parking and the grounds on
+  every side of the hospital, so squads can flank outside. Beyond it, a tree line and a dark city.
 """
+import os
+import sys
 import unreal
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import map_dressing  # noqa: E402  (furniture, fixtures, the campus and the city around it)
 
 MAP = "/Game/Maps/L_Greybox"
 CUBE = unreal.load_asset("/Engine/BasicShapes/Cube.Cube")
@@ -107,10 +114,12 @@ wall_y("Wall_E", 40, -25, 25, gaps=[15, -15], gap=4.0)   # lift door (north), st
 
 # ---------- M1: crash yard ----------
 box("Yard", (-58, 0, -0.1), (36, 40, 0.2))
-FENCE = 2.5
-box("Fence_N", (-58, 20, FENCE / 2), (36, T, FENCE))
-box("Fence_S", (-58, -20, FENCE / 2), (36, T, FENCE))
-box("Fence_W", (-76, 0, FENCE / 2), (T, 40, FENCE))
+FENCE = 3.0
+CAMPUS = (-120, 84, -45, 45)  # x1, x2, y1, y2 of the perimeter fence
+box("Fence_N", ((CAMPUS[0] + CAMPUS[1]) / 2, CAMPUS[3], FENCE / 2), (CAMPUS[1] - CAMPUS[0], T, FENCE))
+box("Fence_S", ((CAMPUS[0] + CAMPUS[1]) / 2, CAMPUS[2], FENCE / 2), (CAMPUS[1] - CAMPUS[0], T, FENCE))
+box("Fence_W", (CAMPUS[0], 0, FENCE / 2), (T, CAMPUS[3] - CAMPUS[2], FENCE))
+box("Fence_E", (CAMPUS[1], 0, FENCE / 2), (T, CAMPUS[3] - CAMPUS[2], FENCE))
 box("Wreck_Body", (-62, 0, 1.1), (8, 3, 2.2), "Cover")
 box("Wreck_Tail", (-67.5, 0.8, 1.6), (4, 1, 1.2), "Cover")
 box("Wreck_Rotor", (-61, 2.5, 0.2), (7, 0.3, 0.2), "Cover")
@@ -150,35 +159,22 @@ for x in (-20, 0, 20):
     wall_y(f"Div_N{x}", x, 3, 25, gaps=[20])
     wall_y(f"Div_S{x}", x, -25, -3, gaps=[-20])
 
-# ---------- Cover ----------
-cover = [
-    # corridor gurneys
-    (-24, 1.2, 2, 0.8), (-4, -1.4, 2, 0.8), (16, 1.0, 2, 0.8), (34, -1.0, 2, 0.8),
-    # Ward A / Ward B beds
-    (-34, 10, 2, 1), (-26, 10, 2, 1), (-34, 18, 2, 1), (-26, 18, 2, 1),
-    (-34, -10, 2, 1), (-26, -10, 2, 1), (-34, -18, 2, 1), (-26, -18, 2, 1),
-    # Office desks, Pharmacy shelves
-    (-13, 12, 3, 1.2), (-7, 18, 3, 1.2), (-10, -10, 6, 0.8), (-10, -16, 6, 0.8),
-    # Labs: centre benches
-    (8, 12, 4, 1.2), (12, 18, 4, 1.2), (8, -12, 4, 1.2), (12, -18, 4, 1.2),
-    # Stairwells: crates
-    (26, 10, 1.5, 1.5), (34, 20, 1.5, 1.5), (26, -10, 1.5, 1.5), (34, -20, 1.5, 1.5),
-]
-for i, (x, y, sx, sy) in enumerate(cover):
-    box(f"Cover_{i}", (x, y, 0.55), (sx, sy, 1.1), "Cover")
+# Cover inside the hospital is the furniture from map_dressing.py (beds, desks, shelving, benches, gurneys).
 
 # ---------- Lights: a hospital at night with failing power (movable, no bake; few shadows for the M4) ----------
 sky = eas.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0, 0, 500))
 sky.set_actor_label("SkyLight")
 sky.light_component.set_mobility(unreal.ComponentMobility.MOVABLE)
-sky.light_component.set_intensity(0.08)
+sky.light_component.set_intensity(0.18)
 sky.light_component.set_light_color(unreal.LinearColor(0.35, 0.45, 0.7, 1))
 moon = eas.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 1000), unreal.Rotator(pitch=-35.0, yaw=40.0, roll=0.0))
 moon.set_actor_label("Moon")
 moon.light_component.set_mobility(unreal.ComponentMobility.MOVABLE)
-moon.light_component.set_intensity(0.25)
+moon.light_component.set_intensity(0.7)
 moon.light_component.set_light_color(unreal.LinearColor(0.55, 0.65, 1.0, 1))
-moon.light_component.set_cast_shadows(False)
+moon.light_component.set_cast_shadows(True)  # moon shadows outside: cars, trees and fences read as shapes
+moon.light_component.set_editor_property("dynamic_shadow_distance_movable_light", 9000.0)
+moon.light_component.set_editor_property("volumetric_scattering_intensity", 0.6)
 
 
 def point(label, loc, intensity, radius, color, shadows=False):
@@ -198,11 +194,11 @@ def point(label, loc, intensity, radius, color, shadows=False):
 WARM, COOL, RED = (1.0, 0.78, 0.55), (0.65, 0.8, 1.0), (1.0, 0.08, 0.04)
 for i, x in enumerate(ROOM_X):
     for y in (14, -14):
-        if (i + (y > 0)) % 2 == 0:
-            point(f"Light_{x}_{y}", (x, y, 3.6), 220, 1000, WARM, shadows=True)
+        # Every room has its ceiling light; only half cast shadows (the M4 budget).
+        point(f"Light_{x}_{y}", (x, y, 3.6), 700, 1800, WARM, shadows=(i + (y > 0)) % 2 == 0)
 # Corridor: dim cool strips.
 for i, x in enumerate((-35, -20, -5, 5, 20, 35)):
-    point(f"CorrLight_{i}", (x, 0, 3.6), 120 if i % 2 else 60, 900, COOL)
+    point(f"CorrLight_{i}", (x, 0, 3.6), 260 if i % 2 else 130, 1100, COOL)
 # Red emergency lights over every exit and the lab doors.
 for i, loc in enumerate([(-39, 0, 3.4), (39, 15, 3.4), (39, -15, 3.4), (10, 3.2, 3.4), (10, -3.2, 3.4), (44, 15, 6.5), (57.5, 0, 7.5)]):
     point(f"Emergency_{i}", loc, 160, 700, RED)
@@ -213,16 +209,20 @@ for i, (x, y, z) in enumerate([(-62, 6, 6), (-50, -6, 6), (44, 15, 8), (48, -15,
 fog = eas.spawn_actor_from_class(unreal.ExponentialHeightFog, unreal.Vector(0, 0, 0))
 fog.set_actor_label("Fog")
 fc = fog.component
-fc.set_fog_density(0.045)
-fc.set_fog_height_falloff(0.3)
-fc.set_fog_inscattering_color(unreal.LinearColor(0.035, 0.045, 0.07, 1))
+fc.set_fog_density(0.03)
+fc.set_fog_height_falloff(0.25)
+fc.set_fog_inscattering_color(unreal.LinearColor(0.03, 0.04, 0.065, 1))
+fc.set_editor_property("enable_volumetric_fog", True)  # moon shafts and lamp halos
+fc.set_editor_property("volumetric_fog_extinction_scale", 1.5)
+fc.set_editor_property("volumetric_fog_distance", 6000.0)
 
 # Fixed exposure, set dark: lit pools read as lit and the rest as black. Grain and vignette for the horror look.
 pp = eas.spawn_actor_from_class(unreal.PostProcessVolume, unreal.Vector(0, 0, 200))
 pp.set_actor_label("PostProcess")
 pp.set_editor_property("unbound", True)
 s = pp.get_editor_property("settings")
-for prop, val in [("auto_exposure_min_brightness", 1.0), ("auto_exposure_max_brightness", 1.0), ("vignette_intensity", 0.75),
+for prop, val in [("auto_exposure_min_brightness", 1.0), ("auto_exposure_max_brightness", 1.0), ("auto_exposure_bias", 0.6),
+                  ("vignette_intensity", 0.6), ("scene_fringe_intensity", 0.6), ("bloom_threshold", 0.8),
                   ("film_grain_intensity", 0.35), ("bloom_intensity", 0.9), ("color_saturation", unreal.Vector4(0.85, 0.85, 0.9, 1.0))]:
     try:
         s.set_editor_property(f"override_{prop}", True)
@@ -233,7 +233,8 @@ pp.set_editor_property("settings", s)
 
 # ---------- Players: by the wreck, facing the hospital ----------
 for i in range(4):
-    ps = eas.spawn_actor_from_class(unreal.PlayerStart, unreal.Vector(-7100, -200 + i * 130, 100), unreal.Rotator(0, 0, 0))
+    # Beside the wreck with a clear view of the lit hospital doors (yaw 7 = towards x -40, y 0).
+    ps = eas.spawn_actor_from_class(unreal.PlayerStart, unreal.Vector(-7050, -600 + i * 130, 100), unreal.Rotator(0, 0, 7))
     ps.set_actor_label(f"PlayerStart_{i}")
     ps.set_folder_path("Spawns")
 
@@ -264,6 +265,9 @@ zombie_spots = [
     (-74, 18), (-74, -18), (-50, 18), (-50, -18), (-74, 0),
     # east annex, ground level
     (50, 22), (50, -23),
+    # campus grounds: the street, the car park and the lawns round the hospital
+    (-112, 38), (-112, -38), (-112, 0), (-95, 30), (-95, -30), (-80, 40), (-80, -40),
+    (-30, 38), (-30, -38), (10, 38), (10, -38), (50, 38), (50, -38), (78, 40), (78, -40),
 ]
 for x, y in zombie_spots:
     marker(K.ZOMBIE_SPAWN, (x, y))
@@ -273,16 +277,18 @@ pickup_spots = [
     (-30, 6), (-30, -6), (-10, 6), (-10, -6), (10, 6), (10, -6), (30, 6), (30, -6),
     (-15, 0), (25, 0), (-35, 14), (-5, -14),
 ]
-for x, y in pickup_spots + [(-56, 14), (-56, -14)]:
+for x, y in pickup_spots + [(-56, 14), (-56, -14), (-100, 20), (-100, -20), (-20, 35), (20, -35)]:
     marker(K.PICKUP_SPOT, (x, y))
 for x, y in [(66, 16), (66, -16)]:
     marker(K.PICKUP_SPOT, (x, y), z=6)
 
 # Nav for zombies, built at runtime (RecastNavMesh RuntimeGeneration=Dynamic).
-# Covers the yard (x -76), the hospital and the roof deck (x 80, z 6 m).
-nav = eas.spawn_actor_from_class(unreal.NavMeshBoundsVolume, unreal.Vector(250, 0, 400))
-nav.set_actor_scale3d(unreal.Vector(80, 27, 6))
+# Covers the whole campus (x -120..84, y -45..45), the hospital and the roof deck (z 6 m).
+nav = eas.spawn_actor_from_class(unreal.NavMeshBoundsVolume, unreal.Vector(-1800, 0, 400))
+nav.set_actor_scale3d(unreal.Vector(104, 46, 6))  # brush is 2 m: covers the whole campus fence and the roof
 nav.set_actor_label("NavBounds")
+
+map_dressing.dress()
 
 assert les.save_current_level(), "save failed"
 unreal.log(f"DAWNRUN_GREYBOX_OK {MAP}")

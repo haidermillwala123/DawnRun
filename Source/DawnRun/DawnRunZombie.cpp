@@ -231,7 +231,11 @@ void ADawnRunZombie::Think()
 		return;
 	}
 	const EPathFollowingRequestResult::Type R = AI->MoveToActor(Target, AttackRange * 0.6f, true, true, true);
-	if (R == EPathFollowingRequestResult::Failed) { ++GDawnRunFailedMoves; }
+	if (R == EPathFollowingRequestResult::Failed && ++GDawnRunFailedMoves % 50 == 1)
+	{
+		// Sampled so a broken navmesh shows where it is broken without flooding the log.
+		UE_LOG(LogTemp, Warning, TEXT("DawnRun move failed: zombie at %s, target at %s"), *GetActorLocation().ToCompactString(), *Target->GetActorLocation().ToCompactString());
+	}
 }
 
 float ADawnRunZombie::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
