@@ -29,6 +29,8 @@ public:
 	virtual FString InitNewPlayer(APlayerController* NewPlayerController, const FUniqueNetIdRepl& UniqueId, const FString& Options, const FString& Portal) override;
 	virtual void StartPlay() override;
 	virtual APawn* SpawnDefaultPawnFor_Implementation(AController* NewPlayer, AActor* StartSpot) override;
+	// The squad drops in together at one insertion point, picked at random per run (PlayerStart tags Insert_*).
+	virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	void OnPlayerDownedChanged(ADawnRunCharacter* Character);
@@ -84,6 +86,7 @@ public:
 	void GetPlayers(TArray<ADawnRunCharacter*>& Out) const;
 
 private:
+	FName InsertionTag;
 	TArray<ADawnRunMarker*> Markers(EMarkerKind Type) const;
 	ADawnRunMarker* RollMarker(EMarkerKind Type) const;
 	ADawnRunMarker* NearestMarker(EMarkerKind Type, const FVector& To) const;

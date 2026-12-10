@@ -12,6 +12,7 @@ Layout (metres, x east, y north):
 - Campus: one perimeter fence (x -120..84, y -45..45) round the yard, a street, parking and the grounds on
   every side of the hospital, so squads can flank outside. Beyond it, a tree line and a dark city.
 """
+import math
 import os
 import sys
 import unreal
@@ -231,12 +232,21 @@ for prop, val in [("auto_exposure_min_brightness", 1.0), ("auto_exposure_max_bri
         unreal.log_warning(f"post-process {prop}: {e}")
 pp.set_editor_property("settings", s)
 
-# ---------- Players: by the wreck, facing the hospital ----------
-for i in range(4):
-    # Beside the wreck with a clear view of the lit hospital doors (yaw 7 = towards x -40, y 0).
-    ps = eas.spawn_actor_from_class(unreal.PlayerStart, unreal.Vector(-7050, -600 + i * 130, 100), unreal.Rotator(0, 0, 7))
-    ps.set_actor_label(f"PlayerStart_{i}")
-    ps.set_folder_path("Spawns")
+# ---------- Players: four insertion points; the game picks one per run (DawnRunGameMode::ChoosePlayerStart) ----------
+INSERTIONS = {
+    "Insert_Wreck": (-70.5, -6.0, 7.0),      # beside the wreck, the hospital doors ahead
+    "Insert_Street": (-112.0, -4.0, 0.0),    # the street gate, a long walk across the yard
+    "Insert_CarPark": (-60.0, -40.0, 90.0),  # the south car park
+    "Insert_Lawn": (-60.0, 40.0, -90.0),     # the north lawn
+}
+for tag, (x, y, yaw) in INSERTIONS.items():
+    fx, fy = math.cos(math.radians(yaw + 90)), math.sin(math.radians(yaw + 90))  # spread the four sideways
+    for i in range(4):
+        ps = eas.spawn_actor_from_class(unreal.PlayerStart, unreal.Vector((x + fx * i * 1.3) * 100, (y + fy * i * 1.3) * 100, 100),
+                                        unreal.Rotator(0, 0, yaw))
+        ps.set_editor_property("player_start_tag", tag)
+        ps.set_actor_label(f"{tag}_{i}")
+        ps.set_folder_path("Spawns")
 
 # ---------- Run markers ----------
 K = unreal.MarkerKind

@@ -10,6 +10,7 @@
 #include "DawnRunPickup.h"
 #include "DawnRunZombie.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerStart.h"
 #include "NavigationSystem.h"
 #include "Engine/DamageEvents.h"
 #include "GameFramework/PlayerController.h"
@@ -147,6 +148,31 @@ APawn* ADawnRunGameMode::SpawnDefaultPawnFor_Implementation(AController* NewPlay
 }
 
 // ---------- Run setup ----------
+
+AActor* ADawnRunGameMode::ChoosePlayerStart_Implementation(AController* Player)
+{
+	TArray<APlayerStart*> Starts;
+	for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It) { Starts.Add(*It); }
+	if (InsertionTag.IsNone() && Starts.Num() > 0)
+	{
+		InsertionTag = Starts[FMath::RandRange(0, Starts.Num() - 1)]->PlayerStartTag;
+		UE_LOG(LogDawnRun, Log, TEXT("Insertion point: %s"), *InsertionTag.ToString());
+	}
+	// First start in the run's group that no pawn is standing on; any start of the group if all are taken.
+	APlayerStart* Fallback = nullptr;
+	for (APlayerStart* S : Starts)
+	{
+		if (S->PlayerStartTag != InsertionTag) { continue; }
+		Fallback = Fallback ? Fallback : S;
+		bool bTaken = false;
+		for (TActorIterator<APawn> P(GetWorld()); P; ++P)
+		{
+			if (FVector::Dist2D(P->GetActorLocation(), S->GetActorLocation()) < 80.f) { bTaken = true; break; }
+		}
+		if (!bTaken) { return S; }
+	}
+	return Fallback ? Fallback : Super::ChoosePlayerStart_Implementation(Player);
+}
 
 void ADawnRunGameMode::StartPlay()
 {
