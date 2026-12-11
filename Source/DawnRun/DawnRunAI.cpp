@@ -221,6 +221,8 @@ void UDawnRunAI::PlanWave()
 		FString Recipe, Warning;
 		const bool bAI = J.IsValid() && J->TryGetStringField(TEXT("recipe"), Recipe);
 		if (!bAI) { Recipe = RuleRecipe(); }
+		// Never the same wave twice running unless the squad is bleeding (walker_flood is the ease-off wave).
+		if (Recipe == LastRecipe && Recipe != TEXT("walker_flood")) { Recipe = RuleRecipe(); }
 		// The server already checks the shape; the game checks again before acting on it.
 		if (Recipe == TEXT("brute_push") && GM->RunTime < 120.f) { Recipe = TEXT("walker_flood"); }
 		if (Recipe == TEXT("carrier_flank") && !GM->CureCarrier()) { Recipe = TEXT("runner_rush"); }

@@ -41,6 +41,13 @@ if (!KEY && !MOCK) console.warn('GEMINI_API_KEY is not set: every call will fail
 // ---------- Allowed values ----------
 const HEROES = ['CINDER', 'SOL', 'ANVIL', 'KITE'];
 const RECIPES = ['walker_flood', 'runner_rush', 'screamer_ambush', 'brute_push', 'carrier_flank'];
+const WAVE_WARNINGS = {
+  walker_flood: 'Big slow crowd coming in. Pick your shots.',
+  runner_rush: 'Runners coming in fast. Watch your backs.',
+  screamer_ambush: 'Screamers out there. Kill them before they call the rest.',
+  brute_push: 'Something heavy is coming. Spread out.',
+  carrier_flank: 'They are going for the cure carrier. Cover them.',
+};
 const PINGS = ['none', 'search_area', 'supply', 'lab', 'roof', 'helipad'];
 // Story secrets never go into a prompt, and never come out of one.
 const BANNED = /\be\.?\s?v\.|\belias\b|patient\s*zero/i;
@@ -70,7 +77,13 @@ const endpoints = {
       + `Game state (JSON): ${JSON.stringify(pick(b, ['mission', 'clock', 'health', 'downed', 'carrier', 'alive', 'lastRecipe']))}\n`
       + 'brute_push only after the first two minutes. carrier_flank only if someone carries the cure.',
     check: (o) => ({ recipe: oneOf(o.recipe, RECIPES), warning: text(o.warning, 120) }),
-    mock: (b) => ({ recipe: b.carrier ? 'carrier_flank' : 'runner_rush', warning: 'Runners coming in fast. Watch your backs.' }),
+    mock: (b) => {
+      // Ease off a bleeding squad; otherwise any wave but the last one (carrier_flank only with a carrier).
+      const pool = (b.downed > 0 || b.health < 40) ? ['walker_flood']
+        : RECIPES.filter((r) => r !== b.lastRecipe && (r !== 'carrier_flank' || b.carrier));
+      const recipe = pool[Math.floor(Math.random() * pool.length)];
+      return { recipe, warning: WAVE_WARNINGS[recipe] };
+    },
   },
   ask: {
     schema: {
