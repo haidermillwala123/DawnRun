@@ -198,7 +198,7 @@ void ADawnRunPickup::OnOverlap(UPrimitiveComponent*, AActor* Other, UPrimitiveCo
 	bool bUsed = false;
 	switch (Type)
 	{
-	case EPickupType::Ammo:   bUsed = Player->AddReserveAmmo(2); break;
+	case EPickupType::Ammo:   bUsed = Player->AddReserveAmmo(3); break;   // 3 mags in hand, 1 for the other gun
 	case EPickupType::Medkit: bUsed = Player->Heal(50.f); break;
 	case EPickupType::Cure:
 		if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { bUsed = GM->OnCurePicked(Player); }

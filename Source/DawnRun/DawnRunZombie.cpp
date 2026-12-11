@@ -27,21 +27,21 @@ int32 GDawnRunFailedMoves = 0;
 
 namespace
 {
-	// Walker dies to 3 body shots or 1 headshot; Runner to 2 body shots (GAME_DESIGN 4a).
+	// Walker dies to 2 rifle body shots or 1 headshot; Runner to 2 SMG body shots (rebalanced Dec 2026).
 	struct FZombieStats { float Health; float Speed; float Damage; float Interval; FLinearColor Body; float Scale; };
 	FZombieStats StatsFor(EZombieType T)
 	{
 		switch (T)
 		{
-		case EZombieType::Runner:   return { 50.f, 470.f, 7.f, 0.9f, FLinearColor(0.20f, 0.08f, 0.06f), 0.92f };
-		case EZombieType::Screamer: return { 60.f, 260.f, 5.f, 1.2f, FLinearColor(0.35f, 0.30f, 0.12f), 1.0f };
-		// Brute: 600 hp, slow, charges; armored front 40%, head 100%, back weak spot 3x (GAME_DESIGN section 7).
-		case EZombieType::Brute:    return { 600.f, 140.f, 25.f, 1.6f, FLinearColor(0.30f, 0.10f, 0.12f), 1.45f };
+		case EZombieType::Runner:   return { 40.f, 470.f, 7.f, 0.9f, FLinearColor(0.20f, 0.08f, 0.06f), 0.92f };
+		case EZombieType::Screamer: return { 50.f, 260.f, 5.f, 1.2f, FLinearColor(0.35f, 0.30f, 0.12f), 1.0f };
+		// Brute: 450 hp, slow, charges; armored front 40%, head 100%, back weak spot 3x (GAME_DESIGN section 7).
+		case EZombieType::Brute:    return { 450.f, 140.f, 25.f, 1.6f, FLinearColor(0.30f, 0.10f, 0.12f), 1.45f };
 		// Subject Seven: health is set by the GameMode (30x Walker x difficulty).
 		case EZombieType::Boss:     return { 2250.f, 260.f, 20.f, 1.5f, FLinearColor(0.42f, 0.40f, 0.46f), 2.4f };
-		// Grabber: fast, frail (4 body shots), pale; its damage comes from the pin.
-		case EZombieType::Grabber:  return { 120.f, 400.f, 5.f, 1.2f, FLinearColor(0.42f, 0.38f, 0.32f), 0.95f };
-		default:                    return { 75.f, 170.f, 10.f, 1.3f, FLinearColor(0.12f, 0.16f, 0.11f), 1.0f };
+		// Grabber: fast, frail (3 rifle body shots), pale; its damage comes from the pin.
+		case EZombieType::Grabber:  return { 90.f, 400.f, 5.f, 1.2f, FLinearColor(0.42f, 0.38f, 0.32f), 0.95f };
+		default:                    return { 60.f, 170.f, 10.f, 1.3f, FLinearColor(0.12f, 0.16f, 0.11f), 1.0f };
 		}
 	}
 	constexpr float HeadshotMultiplier = 3.f;
@@ -267,8 +267,46 @@ bool ADawnRunZombie::ApplySkeletalBody()
 		C->RegisterComponent();
 		Clothes.Add(C);
 	}
+	ApplySkinLook();
 	bSkeletal = true;
 	return true;
+}
+
+void ADawnRunZombie::ApplySkinLook()
+{
+	// Same body for every zombie, so skin tone, wetness and grime vary instead: sallow, ashen, bruised and
+	// blue-grey, picked from the replicated variant so every screen agrees. Skin gets a dark-red subsurface
+	// (light bleeds through flesh, not plastic) and lower roughness: rain-soaked skin catches the lamps.
+	static const FLinearColor Skins[] = {
+		FLinearColor(0.86f, 0.84f, 0.70f), FLinearColor(0.72f, 0.74f, 0.70f),
+		FLinearColor(0.80f, 0.68f, 0.70f), FLinearColor(0.66f, 0.72f, 0.78f) };
+	const bool bBig = Type == EZombieType::Brute || Type == EZombieType::Boss;
+	const FLinearColor Skin = Skins[BodyVariant % 4] * (bBig ? 0.8f : 1.f);
+	USkeletalMeshComponent* M = GetMesh();
+	for (int32 Slot : { 0, 1, 3 })   // head, head (second section), body; 2 is the eyes
+	{
+		if (Slot >= M->GetNumMaterials()) { continue; }
+		if (UMaterialInstanceDynamic* MID = M->CreateDynamicMaterialInstance(Slot))
+		{
+			MID->SetVectorParameterValue(TEXT("Color"), Skin);
+			MID->SetVectorParameterValue(TEXT("SSS_Color"), FLinearColor(0.32f, 0.04f, 0.03f));
+			MID->SetScalarParameterValue(TEXT("SSS_Brightness"), 0.35f);
+			MID->SetScalarParameterValue(TEXT("RoughnessFix"), -0.22f);
+		}
+	}
+	// Clothes: darker with dirt and soaked through.
+	const float Dirt = 0.55f + 0.1f * (BodyVariant % 3);
+	for (USkeletalMeshComponent* C : Clothes)
+	{
+		for (int32 Slot = 0; Slot < C->GetNumMaterials(); ++Slot)
+		{
+			if (UMaterialInstanceDynamic* MID = C->CreateDynamicMaterialInstance(Slot))
+			{
+				MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(Dirt, Dirt * 0.95f, Dirt * 0.85f));
+				MID->SetScalarParameterValue(TEXT("RoughnessFix"), -0.15f);
+			}
+		}
+	}
 }
 
 void ADawnRunZombie::TickBodyAnim()

@@ -16,17 +16,20 @@
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/WorldSettings.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Components/PrimitiveComponent.h"
 
 namespace
 {
 	const FLinearColor OffWhite(0.95f, 0.93f, 0.90f);
 	const FLinearColor Amber(0.91f, 0.63f, 0.35f);
 	const FLinearColor Danger(0.85f, 0.15f, 0.12f);
-	const FLinearColor Dim(0.f, 0.f, 0.f, 0.55f);
 	const FLinearColor Ice(0.5f, 0.95f, 1.f);
 	const FLinearColor Good(0.35f, 1.f, 0.45f);
-	// Below the objective panel and its progress bar: screen markers never cover them.
-	constexpr float MarkerTop = 240.f;
+	// Below the clock, its progress bar and the top-left objective: screen markers never cover them.
+	constexpr float MarkerTop = 150.f;
 
 	int32 MissionOfPhase(uint8 Phase)
 	{
@@ -49,7 +52,10 @@ void ADawnRunHUD::Text(const FString& S, float X, float Y, const FLinearColor& C
 	UFont* Font = GEngine->GetLargeFont();
 	float W = 0.f, H = 0.f;
 	GetTextSize(S, W, H, Font, Scale);
-	DrawText(S, Color, bCenter ? X - W * 0.5f : X, Y, Font, Scale);
+	const float LX = bCenter ? X - W * 0.5f : X;
+	// Soft drop shadow: the HUD has no backing boxes, so text must read over a bright street lamp too.
+	DrawText(S, FLinearColor(0.f, 0.f, 0.f, 0.65f * Color.A), LX + 1.5f, Y + 1.5f, Font, Scale);
+	DrawText(S, Color, LX, Y, Font, Scale);
 }
 
 namespace
@@ -71,10 +77,10 @@ namespace
 
 void ADawnRunHUD::Bar(float CX, float Y, float Width, float Pct, const FLinearColor& Color, const FString& Label)
 {
-	DrawRect(FLinearColor(0, 0, 0, 0.5f), CX - Width * 0.5f - 4.f, Y - 4.f, Width + 8.f, 34.f);
-	DrawRect(FLinearColor(1, 1, 1, 0.15f), CX - Width * 0.5f, Y, Width, 8.f);
-	DrawRect(Color, CX - Width * 0.5f, Y, Width * FMath::Clamp(Pct, 0.f, 1.f), 8.f);
-	Text(FString::Printf(TEXT("%s  %d%%"), *Label, FMath::RoundToInt(Pct * 100.f)), CX, Y + 10.f, Color, 0.85f, true);
+	DrawRect(FLinearColor(0, 0, 0, 0.35f), CX - Width * 0.5f - 1.f, Y - 1.f, Width + 2.f, 6.f);
+	DrawRect(FLinearColor(1, 1, 1, 0.12f), CX - Width * 0.5f, Y, Width, 4.f);
+	DrawRect(Color, CX - Width * 0.5f, Y, Width * FMath::Clamp(Pct, 0.f, 1.f), 4.f);
+	Text(FString::Printf(TEXT("%s  %d%%"), *Label, FMath::RoundToInt(Pct * 100.f)), CX, Y + 8.f, WithAlpha(Color, 0.85f), 0.75f, true);
 }
 
 void ADawnRunHUD::Diamond(const FVector& World, const FString& Label, const FLinearColor& Color, float W, float H)
@@ -101,7 +107,34 @@ bool ADawnRunHUD::DrawCards(ADawnRunGameState* GS, float W, float H)
 	const float CX = W * 0.5f;
 	const float SNow = GS->GetServerWorldTimeSeconds();
 
-	// Cutscene: a text card over the key art, with the skip vote.
+	// Story cutscene: the level is on screen through the cinematic camera; letterbox and subtitles only.
+	if (!GS->CutsceneId.IsNone() && SNow < GS->CutsceneEnd && IsStoryCutscene(GS->CutsceneId) && CineCam.IsValid())
+	{
+		const float Bar = H * 0.11f;
+		const float Age = SNow - CineStartS;
+		const float Fade = FMath::Clamp(Age / 0.6f, 0.f, 1.f) * FMath::Clamp((GS->CutsceneEnd - SNow) / 0.5f, 0.f, 1.f);
+		DrawRect(FLinearColor::Black, 0, 0, W, Bar);
+		DrawRect(FLinearColor::Black, 0, H - Bar, W, Bar);
+		FString Title, Body;
+		DawnRunUI::CutsceneText(GS->CutsceneId, Title, Body);
+		Text(Title, 44.f, Bar * 0.5f - 12.f, WithAlpha(Amber, 0.85f * Fade), 1.f, false);
+		TArray<FString> Lines;
+		Body.ParseIntoArrayLines(Lines);
+		// One subtitle line at a time, paced over the shot.
+		if (Lines.Num() > 0)
+		{
+			const float Dur = FMath::Max(1.f, GS->CutsceneEnd - CineStartS);
+			const int32 Idx = FMath::Clamp(int32(Age / Dur * Lines.Num()), 0, Lines.Num() - 1);
+			Text(Lines[Idx], CX, H - Bar * 0.5f - 12.f, WithAlpha(OffWhite, Fade), 1.05f, true);
+		}
+		if (!GS->IsRunOver())
+		{
+			Text(FString::Printf(TEXT("ENTER  SKIP  %d/%d"), GS->SkipVotes, GS->PlayerArray.Num()), W - 44.f - 150.f, H - Bar * 0.5f - 8.f, FLinearColor(1, 1, 1, 0.4f), 0.65f, false);
+		}
+		return true;
+	}
+
+	// End cards (and a story cutscene with no camera yet): a text card over the key art, with the skip vote.
 	if (!GS->CutsceneId.IsNone() && SNow < GS->CutsceneEnd)
 	{
 		if (UTexture2D* Art = DawnRunUI::KeyArt())
@@ -124,6 +157,28 @@ bool ADawnRunHUD::DrawCards(ADawnRunGameState* GS, float W, float H)
 		}
 		return true;
 	}
+
+	// Death slow motion (server slows time when the squad goes down): the fall plays out on screen,
+	// darkening to red, before the end card. Nothing else draws, so the moment reads clearly.
+	if (GS->Phase == ERunPhase::Lost && GS->CutsceneId.IsNone() && GetWorldSettings()->TimeDilation < 0.95f)
+	{
+		if (DeathSlowAt < 0.f) { DeathSlowAt = FPlatformTime::Seconds(); }
+		const float T = FMath::Clamp(float(FPlatformTime::Seconds() - DeathSlowAt) / 2.5f, 0.f, 1.f);
+		const float E = W * (0.18f + 0.1f * T);
+		for (int32 i = 0; i < 6; ++i)
+		{
+			const float A = (0.10f + 0.12f * T) * (1.f - i / 6.f);
+			const float D = E * i / 6.f;
+			DrawRect(FLinearColor(0.35f, 0.f, 0.f, A), D, 0, E / 6.f, H);
+			DrawRect(FLinearColor(0.35f, 0.f, 0.f, A), W - D - E / 6.f, 0, E / 6.f, H);
+			DrawRect(FLinearColor(0.35f, 0.f, 0.f, A), 0, D * 0.6f, W, E / 10.f);
+			DrawRect(FLinearColor(0.35f, 0.f, 0.f, A), 0, H - D * 0.6f - E / 10.f, W, E / 10.f);
+		}
+		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.45f * T), 0, 0, W, H);
+		Text(TEXT("THE SQUAD IS DOWN"), CX, H * 0.42f, WithAlpha(Danger, FMath::Clamp(T * 2.f - 0.4f, 0.f, 1.f)), 2.2f, true);
+		return true;
+	}
+	DeathSlowAt = -1.f;
 
 	// End of run: result, score, the news report and awards.
 	if (GS->IsRunOver())
@@ -177,6 +232,7 @@ void ADawnRunHUD::DrawHUD()
 		if (Me->IsDowned()) { DrawRect(FLinearColor(0.25f, 0.f, 0.f, 0.35f), 0, 0, W, H); }
 	}
 
+	if (GS) { UpdateCinematic(GS, Me); }
 	if (GS && DrawCards(GS, W, H)) { return; }
 	if (Me) { DrawDamagePops(Me); DrawHurtMarkers(Me, CX, CY); }
 
@@ -365,13 +421,10 @@ void ADawnRunHUD::DrawHUD()
 			for (int32 i = 0; i < Lines.Num(); ++i) { Text(Lines[i], CX, Y0 + i * 24.f, FLinearColor(0.5f, 0.95f, 1.f), 1.f, true); }
 		}
 
-		// Top right: kills and zombies alive.
-		Text(FString::Printf(TEXT("KILLS  %d"), GS->Kills), W - 200.f, 24.f, OffWhite, 1.f, false);
-		Text(FString::Printf(TEXT("INFECTED  %d"), GS->ZombiesAlive), W - 200.f, 48.f, FLinearColor(1, 1, 1, 0.6f), 0.9f, false);
-		Text(GetDifficultyInfo(GS->Difficulty).Name, W - 200.f, 70.f, FLinearColor(1, 1, 1, 0.45f), 0.8f, false);
-		const float AskLeft = GS->AskValeReadyTime - SNow;
-		Text(AskLeft <= 0.f ? FString(TEXT("H  ASK VALE")) : FString::Printf(TEXT("H  ASK VALE  %ds"), FMath::CeilToInt(AskLeft)),
-			W - 200.f, 92.f, AskLeft <= 0.f ? FLinearColor(0.5f, 0.95f, 1.f) : FLinearColor(1, 1, 1, 0.4f), 0.8f, false);
+		// Top right: kills, and the Ask Vale hint only while it is available. Zombie count and difficulty
+		// are secondary (the end-of-run card has them), so they are off the play screen.
+		Text(FString::Printf(TEXT("%d KILLS"), GS->Kills), W - 40.f - 120.f, 22.f, WithAlpha(OffWhite, 0.8f), 0.85f, false);
+		if (GS->AskValeReadyTime - SNow <= 0.f) { Text(TEXT("H  ASK VALE"), W - 160.f, 44.f, WithAlpha(Ice, 0.55f), 0.7f, false); }
 	}
 
 	if (!Me) { return; }
@@ -379,83 +432,117 @@ void ADawnRunHUD::DrawHUD()
 	const float SNow = GS ? GS->GetServerWorldTimeSeconds() : 0.f;
 	const FHeroInfo& Info = Me->GetHeroInfo();
 
-	// Bottom left, above health: hero, ability, shove charges.
+	// ---- Bottom left: health (cross icon + thin bar), with abilities as one quiet line above it.
+	const float BX = 44.f, BY = H - 58.f;
 	{
-		const float X = 40.f, Y = H - 190.f;
-		DrawRect(Dim, X - 10.f, Y - 6.f, 300.f, 84.f);
-		Text(FString::Printf(TEXT("%s  /  %s"), Info.Name, Info.Role), X, Y, Info.Color, 1.1f, false);
+		const float HealthPct = Me->GetMaxHealth() > 0.f ? Me->GetHealth() / Me->GetMaxHealth() : 0.f;
+		const bool bLowHp = HealthPct <= 0.3f;
+		const float Pulse = bLowHp ? 0.6f + 0.4f * FMath::Sin(Now * 7.f) : 1.f;
+		const FLinearColor HpC = WithAlpha(bLowHp ? Danger : FLinearColor(0.62f, 0.78f, 0.62f), Pulse);
+		// Medical cross in a thin ring.
+		const float IC = BX + 14.f, IY = BY + 3.f, R = 15.f;
+		for (int32 i = 0; i < 20; ++i)
+		{
+			const float A0 = i * 2.f * PI / 20.f, A1 = (i + 1) * 2.f * PI / 20.f;
+			DrawLine(IC + R * FMath::Cos(A0), IY + R * FMath::Sin(A0), IC + R * FMath::Cos(A1), IY + R * FMath::Sin(A1), FLinearColor(1, 1, 1, 0.45f), 1.5f);
+		}
+		DrawRect(OffWhite, IC - 2.f, IY - 7.f, 4.f, 14.f);
+		DrawRect(OffWhite, IC - 7.f, IY - 2.f, 14.f, 4.f);
+		const float BarX = BX + 40.f, BarW = 190.f;
+		DrawRect(FLinearColor(0, 0, 0, 0.4f), BarX - 1.f, IY - 4.f, BarW + 2.f, 8.f);
+		DrawRect(FLinearColor(1, 1, 1, 0.12f), BarX, IY - 3.f, BarW, 6.f);
+		DrawRect(HpC, BarX, IY - 3.f, BarW * HealthPct, 6.f);
+		Text(FString::Printf(TEXT("%d"), FMath::RoundToInt(Me->GetHealth())), BarX + BarW + 10.f, IY - 9.f, WithAlpha(OffWhite, 0.75f), 0.8f, false);
+
+		// Abilities: Q, X and the shove pips, all dim until ready.
+		const float AY = BY - 34.f;
 		const float AbilityLeft = Me->GetAbilityReadyTime() - SNow;
-		Text(AbilityLeft <= 0.f ? FString::Printf(TEXT("Q  %s  READY"), Info.Ability) : FString::Printf(TEXT("Q  %s  %ds"), Info.Ability, FMath::CeilToInt(AbilityLeft)),
-			X, Y + 28.f, AbilityLeft <= 0.f ? OffWhite : FLinearColor(1, 1, 1, 0.45f), 0.95f, false);
-		Text(TEXT("V  SHOVE"), X, Y + 52.f, OffWhite, 0.95f, false);
-		// Ultimate charge, just above the box.
 		const float Ult = Me->GetUltCharge();
-		DrawRect(Dim, X - 10.f, Y - 40.f, 300.f, 28.f);
-		DrawRect(FLinearColor(Info.Color.R, Info.Color.G, Info.Color.B, 0.35f), X - 10.f, Y - 40.f, 300.f * Ult, 28.f);
-		Text(Ult >= 1.f ? FString::Printf(TEXT("X  %s  READY"), GetUltName(Me->GetHero())) : FString::Printf(TEXT("X  %s  %d%%"), GetUltName(Me->GetHero()), FMath::FloorToInt(Ult * 100.f)),
-			X, Y - 36.f, Ult >= 1.f ? Info.Color : FLinearColor(1, 1, 1, 0.6f), 0.95f, false);
+		const FString Q = AbilityLeft <= 0.f ? FString::Printf(TEXT("Q %s"), Info.Ability) : FString::Printf(TEXT("Q %ds"), FMath::CeilToInt(AbilityLeft));
+		Text(Q, BX, AY, AbilityLeft <= 0.f ? WithAlpha(Info.Color, 0.9f) : FLinearColor(1, 1, 1, 0.35f), 0.7f, false);
+		const FString X = Ult >= 1.f ? FString::Printf(TEXT("X %s"), GetUltName(Me->GetHero())) : FString::Printf(TEXT("X %d%%"), FMath::FloorToInt(Ult * 100.f));
+		Text(X, BX + 150.f, AY, Ult >= 1.f ? WithAlpha(Info.Color, 0.9f) : FLinearColor(1, 1, 1, 0.35f), 0.7f, false);
+		Text(TEXT("V"), BX + 240.f, AY, FLinearColor(1, 1, 1, 0.45f), 0.7f, false);
 		for (int32 i = 0; i < 3; ++i)
 		{
 			const float Fill = FMath::Clamp(Me->GetShoveCharges() - i, 0.f, 1.f);
-			DrawRect(FLinearColor(1, 1, 1, 0.15f), X + 100.f + i * 26.f, Y + 56.f, 20.f, 10.f);
-			DrawRect(Fill >= 1.f ? OffWhite : FLinearColor(1, 1, 1, 0.4f), X + 100.f + i * 26.f, Y + 56.f, 20.f * Fill, 10.f);
+			DrawRect(FLinearColor(1, 1, 1, 0.12f), BX + 256.f + i * 12.f, AY + 5.f, 8.f, 6.f);
+			DrawRect(FLinearColor(1, 1, 1, Fill >= 1.f ? 0.75f : 0.3f), BX + 256.f + i * 12.f, AY + 5.f, 8.f * Fill, 6.f);
 		}
 	}
 
-	// Cure carrier panel.
+	// Cure carrier: one line, bottom centre.
 	if (Me->HasCure())
 	{
 		const float PulseLeft = Me->GetCurePulseReadyTime() - SNow;
-		DrawRect(Dim, CX - 220.f, H - 110.f, 440.f, 64.f);
-		Text(TEXT("YOU CARRY THE CURE"), CX, H - 104.f, Ice, 1.1f, true);
-		Text(PulseLeft <= 0.f ? TEXT("G  CURE PULSE READY     T  PASS") : FString::Printf(TEXT("G  CURE PULSE  %ds     T  PASS"), FMath::CeilToInt(PulseLeft)),
-			CX, H - 76.f, PulseLeft <= 0.f ? OffWhite : FLinearColor(1, 1, 1, 0.5f), 0.9f, true);
+		Text(PulseLeft <= 0.f ? TEXT("CURE   G PULSE   T PASS") : FString::Printf(TEXT("CURE   G PULSE %ds   T PASS"), FMath::CeilToInt(PulseLeft)),
+			CX, H - 60.f, PulseLeft <= 0.f ? Ice : WithAlpha(Ice, 0.6f), 0.9f, true);
 	}
 
-	// Bottom left: health.
-	const float HealthPct = Me->GetMaxHealth() > 0.f ? Me->GetHealth() / Me->GetMaxHealth() : 0.f;
-	const float BX = 40.f, BY = H - 70.f;
-	DrawRect(Dim, BX - 10.f, BY - 34.f, 300.f, 62.f);
-	Text(FString::Printf(TEXT("HEALTH  %d"), FMath::RoundToInt(Me->GetHealth())), BX, BY - 28.f, OffWhite, 1.f, false);
-	DrawRect(FLinearColor(1, 1, 1, 0.15f), BX, BY + 4.f, 240.f, 12.f);
-	DrawRect(HealthPct <= 0.3f ? Danger : OffWhite, BX, BY + 4.f, 240.f * HealthPct, 12.f);
-
-	// Bottom right: both weapon slots, then ammo for the gun in hands.
+	// ---- Bottom right: what is in your hands (big), its ammo as a pip strip, and the three slots.
 	{
-		const float SX = W - 250.f, SY = BY - 104.f;
-		DrawRect(Dim, SX, SY, 220.f, 62.f);
+		const float RX = W - 44.f;   // right edge
+		const bool bKnife = Me->IsKnifeOut();
 		const EWeapon InHands = Me->GetWeapon();
 		const EWeapon Other = Me->GetOtherWeapon();
-		for (uint8 Slot = 0; Slot < 2; ++Slot)
+		if (bKnife)
 		{
-			const bool bActive = Slot == Me->GetActiveSlot();
-			const EWeapon InSlot = bActive ? InHands : Other;
-			const float LY = SY + 6.f + Slot * 28.f;
-			FString Line;
-			if (InSlot == EWeapon::None) { Line = FString::Printf(TEXT("%d  EMPTY - FIND A GUN"), Slot + 1); }
-			else if (bActive) { Line = FString::Printf(TEXT("%d  %s"), Slot + 1, GetWeaponInfo(InSlot).Name); }
-			else { Line = FString::Printf(TEXT("%d  %s  %d/%d"), Slot + 1, GetWeaponInfo(InSlot).Name, Me->GetOtherMag(), Me->GetOtherReserve()); }
-			if (bActive) { DrawRect(WithAlpha(GetWeaponInfo(InSlot).Color, 0.25f), SX, LY - 2.f, 4.f, 24.f); }
-			Text(Line, SX + 12.f, LY, bActive ? OffWhite : FLinearColor(1, 1, 1, InSlot == EWeapon::None ? 0.3f : 0.55f), bActive ? 0.95f : 0.8f, false);
+			const bool bReady = Now >= Me->GetKnifeReadyTime();
+			Text(TEXT("KNIFE"), RX - 200.f, BY - 30.f, OffWhite, 1.6f, false);
+			Text(bReady ? TEXT("MELEE") : TEXT("..."), RX - 200.f, BY + 6.f, FLinearColor(1, 1, 1, bReady ? 0.5f : 0.3f), 0.75f, false);
+		}
+		else
+		{
+			const int32 Mag = Me->GetAmmoInMag();
+			const int32 Size = FMath::Max(1, Me->GetWeaponInfo().MagSize);
+			const bool bLow = Mag <= FMath::Max(2, Size / 5);
+			Text(FString::Printf(TEXT("%d"), Mag), RX - 200.f, BY - 34.f, bLow ? Danger : OffWhite, 2.f, false);
+			Text(FString::Printf(TEXT("/ %d"), Me->GetAmmoReserve()), RX - 140.f, BY - 18.f, FLinearColor(1, 1, 1, 0.55f), 0.9f, false);
+			// One tick per round left in the mag (grouped for big mags).
+			const int32 Per = Size > 40 ? 4 : (Size > 20 ? 2 : 1);
+			const int32 Ticks = (Size + Per - 1) / Per, Lit = (Mag + Per - 1) / Per;
+			const float TW = FMath::Min(6.f, 170.f / Ticks);
+			for (int32 i = 0; i < Ticks; ++i)
+			{
+				DrawRect(i < Lit ? WithAlpha(bLow ? Danger : OffWhite, 0.8f) : FLinearColor(1, 1, 1, 0.12f), RX - 200.f + i * TW, BY + 10.f, FMath::Max(1.5f, TW - 2.f), 9.f);
+			}
+		}
+
+		// Slots: 1 and 2 guns, 3 knife. The one in hand is bright and underlined in its colour.
+		const float SY = BY - 60.f;
+		float SX = RX - 200.f;
+		for (int32 Slot = 0; Slot < 3; ++Slot)
+		{
+			const bool bActive = Slot == 2 ? bKnife : (!bKnife && Slot == Me->GetActiveSlot());
+			const EWeapon InSlot = Slot == 2 ? EWeapon::None : (Slot == Me->GetActiveSlot() ? InHands : Other);
+			FString Name = Slot == 2 ? FString(TEXT("KNIFE")) : (InSlot == EWeapon::None ? FString(TEXT("--")) : FString(GetWeaponInfo(InSlot).Name));
+			if (Name.Len() > 9) { Name = Name.Left(8) + TEXT("."); }
+			const FString Label = FString::Printf(TEXT("%d %s"), Slot + 1, *Name);
+			UFont* Font = GEngine->GetLargeFont();
+			float LW = 0.f, LH = 0.f;
+			GetTextSize(Label, LW, LH, Font, 0.65f);
+			const bool bEmpty = Slot < 2 && InSlot == EWeapon::None;
+			Text(Label, SX, SY, bActive ? OffWhite : FLinearColor(1, 1, 1, bEmpty ? 0.2f : 0.4f), 0.65f, false);
+			if (bActive) { DrawRect(Slot == 2 ? FLinearColor(0.7f, 0.72f, 0.75f) : GetWeaponInfo(InSlot).Color, SX, SY + LH + 1.f, LW, 2.f); }
+			SX += LW + 14.f;
 		}
 	}
-	DrawRect(Dim, W - 250.f, BY - 34.f, 220.f, 62.f);
-	const bool bLow = Me->GetAmmoInMag() <= 6;
-	Text(FString::Printf(TEXT("%d"), Me->GetAmmoInMag()), W - 160.f, BY - 30.f, bLow ? Danger : OffWhite, 2.f, true);
-	Text(FString::Printf(TEXT("/ %d"), Me->GetAmmoReserve()), W - 90.f, BY - 14.f, FLinearColor(1, 1, 1, 0.6f), 1.f, true);
-	if (Me->IsReloading())
+
+	// Centre prompts: short, under the crosshair.
+	if (!Me->IsKnifeOut())
 	{
-		Text(TEXT("RELOADING"), CX, CY + 40.f, Amber, 1.f, true);
-	}
-	else if (Me->GetAmmoInMag() == 0 && Me->GetAmmoReserve() > 0)
-	{
-		Text(TEXT("PRESS R TO RELOAD"), CX, CY + 40.f, Danger, 1.f, true);
-	}
-	else if (Me->GetAmmoInMag() == 0)
-	{
-		Text(Me->GetOtherWeapon() != EWeapon::None && Me->GetOtherMag() + Me->GetOtherReserve() > 0
-			? TEXT("OUT OF AMMO - SWITCH GUNS (1 / 2) OR FIND A GLOWING AMBER BOX")
-			: TEXT("OUT OF AMMO - FIND A GLOWING AMBER BOX"), CX, CY + 40.f, Danger, 1.f, true);
+		if (Me->IsReloading())
+		{
+			Text(TEXT("RELOADING"), CX, CY + 40.f, WithAlpha(Amber, 0.85f), 0.8f, true);
+		}
+		else if (Me->GetAmmoInMag() == 0 && Me->GetAmmoReserve() > 0)
+		{
+			Text(TEXT("R  RELOAD"), CX, CY + 40.f, Danger, 0.9f, true);
+		}
+		else if (Me->GetAmmoInMag() == 0)
+		{
+			Text(TEXT("OUT OF AMMO   3  KNIFE"), CX, CY + 40.f, Danger, 0.9f, true);
+		}
 	}
 
 	// Downed and revive prompts.
@@ -485,59 +572,24 @@ void ADawnRunHUD::DrawHUD()
 float ADawnRunHUD::DrawObjectivePanel(ADawnRunGameState* GS, ADawnRunCharacter* Me, float W)
 {
 	const float CX = W * 0.5f;
-	const float Now = GetWorld()->GetTimeSeconds();
-	const float Top = 14.f, PanelH = 150.f;
 
+	// Top centre: just the sunrise clock. Bars for timed beats hang under it.
+	const int32 Secs = FMath::CeilToInt(GS->SecondsToSunrise);
+	Text(FString::Printf(TEXT("%d:%02d"), Secs / 60, Secs % 60), CX, 16.f, Secs <= 60 ? Danger : WithAlpha(Amber, 0.9f), 1.1f, true);
+	Text(TEXT("TO SUNRISE"), CX, 42.f, FLinearColor(1, 1, 1, 0.35f), 0.6f, true);
+
+	// Top left: mission, objective, and the live status only when it says something.
 	FLinearColor StatusColor = OffWhite;
 	const FString Objective = GS->GetObjectiveText();
 	const FString Status = StatusLine(GS, Me, StatusColor);
-
-	// Wide enough for the longest line.
-	UFont* Font = GEngine->GetLargeFont();
-	float OW = 0.f, OH = 0.f, SW = 0.f, SH = 0.f;
-	GetTextSize(Objective, OW, OH, Font, 1.15f);
-	GetTextSize(Status, SW, SH, Font, 0.95f);
-	const float PanelW = FMath::Clamp(FMath::Max(OW, SW) + 60.f, 560.f, W - 80.f);
-	DrawRect(Dim, CX - PanelW * 0.5f, Top, PanelW, PanelH);
-	DrawRect(Amber, CX - PanelW * 0.5f, Top, PanelW, 3.f);
-
-	// Clock.
-	const int32 Secs = FMath::CeilToInt(GS->SecondsToSunrise);
-	Text(FString::Printf(TEXT("SUNRISE  %d:%02d"), Secs / 60, Secs % 60), CX, Top + 6.f, Secs <= 60 ? Danger : Amber, 1.3f, true);
-
-	// Mission tracker: M1..M5. Done = filled amber, current = pulsing outline, ahead = dim.
+	const float X = 44.f, Y = 22.f;
 	const int32 Mission = GS->MissionNumber();
-	int32 Done = GS->IsRest() ? Mission : Mission - 1;
-	if (GS->Phase == ERunPhase::Escape) { Done = 5; }
-	if (GS->Phase == ERunPhase::Won) { Done = 5; }
-	const float ChipW = 70.f, ChipH = 20.f, ChipGap = 8.f;
-	const float X0 = CX - (ADawnRunGameState::NumMissions * ChipW + (ADawnRunGameState::NumMissions - 1) * ChipGap) * 0.5f;
-	const float ChipY = Top + 40.f;
-	for (int32 i = 0; i < ADawnRunGameState::NumMissions; ++i)
-	{
-		const float X = X0 + i * (ChipW + ChipGap);
-		const bool bDone = i < Done;
-		const bool bCur = !bDone && !GS->IsRest() && i == Mission - 1 && !GS->IsRunOver();
-		const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 5.f);
-		if (bDone) { DrawRect(WithAlpha(Amber, 0.55f), X, ChipY, ChipW, ChipH); }
-		else if (bCur) { DrawRect(WithAlpha(OffWhite, 0.12f + 0.12f * Pulse), X, ChipY, ChipW, ChipH); }
-		else { DrawRect(FLinearColor(1, 1, 1, 0.06f), X, ChipY, ChipW, ChipH); }
-		if (bCur)
-		{
-			const FLinearColor E = WithAlpha(OffWhite, 0.6f + 0.4f * Pulse);
-			DrawLine(X, ChipY, X + ChipW, ChipY, E, 2.f);
-			DrawLine(X + ChipW, ChipY, X + ChipW, ChipY + ChipH, E, 2.f);
-			DrawLine(X + ChipW, ChipY + ChipH, X, ChipY + ChipH, E, 2.f);
-			DrawLine(X, ChipY + ChipH, X, ChipY, E, 2.f);
-		}
-		const FString ChipText = bDone ? FString::Printf(TEXT("M%d  OK"), i + 1) : FString::Printf(TEXT("M%d"), i + 1);
-		Text(ChipText, X + ChipW * 0.5f, ChipY + 1.f, bDone ? FLinearColor(0.08f, 0.06f, 0.04f) : (bCur ? OffWhite : FLinearColor(1, 1, 1, 0.35f)), 0.7f, true);
-	}
-
-	Text(GS->GetMissionTitle(), CX, Top + 66.f, Amber, 0.95f, true);
-	Text(Objective, CX, Top + 90.f, OffWhite, 1.15f, true);
-	if (!Status.IsEmpty()) { Text(Status, CX, Top + 120.f, StatusColor, 0.95f, true); }
-	return Top + PanelH;
+	DrawRect(WithAlpha(Amber, 0.8f), X - 12.f, Y + 2.f, 3.f, Status.IsEmpty() ? 42.f : 64.f);
+	const FString Title = Mission > 0 && !GS->IsRest() ? FString::Printf(TEXT("M%d / 5   %s"), Mission, *GS->GetMissionTitle()) : GS->GetMissionTitle();
+	Text(Title, X, Y, WithAlpha(Amber, 0.85f), 0.7f, false);
+	Text(Objective, X, Y + 20.f, OffWhite, 0.9f, false);
+	if (!Status.IsEmpty()) { Text(Status, X, Y + 44.f, StatusColor, 0.7f, false); }
+	return 62.f;
 }
 
 FString ADawnRunHUD::StatusLine(ADawnRunGameState* GS, ADawnRunCharacter* Me, FLinearColor& OutColor) const
@@ -821,4 +873,94 @@ void ADawnRunHUD::DrawHurtMarkers(ADawnRunCharacter* Me, float CX, float CY)
 			DrawLine(BaseR.X - Dir.X * T, BaseR.Y - Dir.Y * T, Tip.X - Dir.X * T, Tip.Y - Dir.Y * T, Red, 3.f);
 		}
 	}
+}
+
+// ---------- Cinematic camera ----------
+
+void ADawnRunHUD::EndCinematic()
+{
+	if (APlayerController* PC = PlayerOwner)
+	{
+		if (bCineInputLocked) { PC->SetIgnoreMoveInput(false); PC->SetIgnoreLookInput(false); bCineInputLocked = false; }
+		if (CineCam.IsValid() && PC->GetViewTarget() == CineCam.Get() && PC->GetPawn()) { PC->SetViewTargetWithBlend(PC->GetPawn(), 0.4f); }
+	}
+	for (const TWeakObjectPtr<UPrimitiveComponent>& C : CineHidden) { if (C.IsValid()) { C->SetVisibility(true); } }
+	CineHidden.Reset();
+	if (CineCam.IsValid()) { CineCam->Destroy(); }
+	CineCam.Reset();
+	CineId = NAME_None;
+}
+
+void ADawnRunHUD::UpdateCinematic(ADawnRunGameState* GS, ADawnRunCharacter* Me)
+{
+	const float SNow = GS->GetServerWorldTimeSeconds();
+	const bool bOn = !GS->CutsceneId.IsNone() && SNow < GS->CutsceneEnd && IsStoryCutscene(GS->CutsceneId) && Me && PlayerOwner;
+	if (!bOn) { if (CineCam.IsValid() || bCineInputLocked) { EndCinematic(); } return; }
+
+	UWorld* World = GetWorld();
+	if (GS->CutsceneId != CineId || !CineCam.IsValid())
+	{
+		EndCinematic();
+		CineId = GS->CutsceneId;
+		CineStartS = SNow;
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		P.ObjectFlags |= RF_Transient;
+		ACameraActor* Cam = World->SpawnActor<ACameraActor>(Me->GetActorLocation(), FRotator::ZeroRotator, P);
+		if (!Cam) { return; }
+		Cam->GetCameraComponent()->SetFieldOfView(62.f);
+		Cam->GetCameraComponent()->bConstrainAspectRatio = false;
+		CineCam = Cam;
+
+		// Plan the shot from where the player stands and where the objective is.
+		const FVector Pl = Me->GetActorLocation();
+		const FVector Fwd = FRotator(0.f, PlayerOwner->GetControlRotation().Yaw, 0.f).Vector();
+		const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd);
+		FVector Obj = GS->ObjectiveLocation;
+		if (Obj.IsZero() || FVector::Dist(Obj, Pl) > 5000.f) { Obj = Pl + (Obj.IsZero() ? Fwd : (Obj - Pl).GetSafeNormal2D()) * 1500.f; }
+		CineLook = Obj + FVector(0, 0, 90.f);
+		const FVector ToObj = (CineLook - Pl).GetSafeNormal2D();
+		const FString Id = CineId.ToString();
+		const FVector Eye = Pl + FVector(0, 0, 64.f);
+		if (Id == TEXT("CS01"))
+		{
+			// Opening: crane down from high over the crash site to your own eye line, facing the way in.
+			CineAnchor = Eye;
+			CineFrom = Pl - ToObj * 650.f + Right * 200.f + FVector(0, 0, 850.f);
+			CineTo = Eye - ToObj * 120.f + FVector(0, 0, 20.f);
+		}
+		else if (Id == TEXT("CS02"))
+		{
+			// A slow push from your eye line toward where the squad has to go.
+			CineAnchor = Eye;
+			CineFrom = Eye - ToObj * 120.f + FVector(0, 0, 20.f);
+			CineTo = Eye + ToObj * 260.f;
+		}
+		else
+		{
+			// A new area or encounter: a slow orbit round the objective.
+			CineAnchor = CineLook;
+			const FVector Away = (Pl - CineLook).GetSafeNormal2D();
+			CineFrom = CineLook + Away * 900.f + FVector(0, 0, 380.f);
+			CineTo = CineLook + Away.RotateAngleAxis(55.f, FVector::UpVector) * 750.f + FVector(0, 0, 260.f);
+		}
+		TArray<UPrimitiveComponent*> Parts;
+		Me->GetComponents<UPrimitiveComponent>(Parts);
+		for (UPrimitiveComponent* C : Parts) { if (C->IsVisible()) { C->SetVisibility(false); CineHidden.Add(C); } }
+		PlayerOwner->SetViewTargetWithBlend(Cam, 0.6f, VTBlend_Cubic);
+		if (!bCineInputLocked) { PlayerOwner->SetIgnoreMoveInput(true); PlayerOwner->SetIgnoreLookInput(true); bCineInputLocked = true; }
+	}
+
+	ACameraActor* Cam = CineCam.Get();
+	const float Dur = FMath::Max(1.f, GS->CutsceneEnd - CineStartS);
+	const float T = FMath::InterpEaseInOut(0.f, 1.f, FMath::Clamp((SNow - CineStartS) / Dur, 0.f, 1.f), 2.f);
+	FVector Want = FMath::Lerp(CineFrom, CineTo, T);
+	// Never film through a wall: pull the camera in toward its anchor like a spring arm.
+	FHitResult Hit;
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(DawnRunCine), false, Me);
+	if (GetWorld()->SweepSingleByChannel(Hit, CineAnchor, Want, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(12.f), Q))
+	{
+		Want = Hit.Location + (CineAnchor - Want).GetSafeNormal() * 10.f;
+	}
+	Cam->SetActorLocationAndRotation(Want, (CineLook - Want).Rotation());
 }

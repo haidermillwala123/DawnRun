@@ -35,6 +35,20 @@ private:
 	void DrawHurtMarkers(class ADawnRunCharacter* Me, float CX, float CY);
 	TWeakObjectPtr<class ADawnRunProps> Props;
 
+	// Story cutscenes are filmed in the level: a local camera flies a short shot (crane, push-in or orbit
+	// on the objective) while the HUD draws letterbox bars and subtitles. Control returns when it ends.
+	void UpdateCinematic(class ADawnRunGameState* GS, class ADawnRunCharacter* Me);
+	void EndCinematic();
+	static bool IsStoryCutscene(FName Id) { return Id.ToString().StartsWith(TEXT("CS")); }
+	TWeakObjectPtr<class ACameraActor> CineCam;
+	FName CineId;
+	float CineStartS = 0.f;
+	FVector CineAnchor = FVector::ZeroVector, CineLook = FVector::ZeroVector, CineFrom = FVector::ZeroVector, CineTo = FVector::ZeroVector;
+	bool bCineInputLocked = false;
+	// Your own body (placeholder puppet) is hidden on this screen while the camera films from your eye line.
+	TArray<TWeakObjectPtr<class UPrimitiveComponent>> CineHidden;
+	double DeathSlowAt = -1.0;
+
 	// Last Vale line and ping already heard, so each plays its sound once.
 	float HeardValeTime = -1.f;
 	float HeardPingTime = -1.f;

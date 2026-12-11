@@ -43,6 +43,7 @@ void ADawnRunCharacter::SetHero(EHero NewHero)
 	StashMag = 0;
 	StashReserve = 0;
 	ActiveSlot = 0;
+	bKnifeOut = false;
 	ApplyWeaponStats();
 	AmmoInMag = MagSize;
 	AmmoReserve = GetWeaponInfo().StartReserve;
@@ -85,6 +86,7 @@ void ADawnRunCharacter::DrawGunLook()
 	if (UMaterialInstanceDynamic* M = GunMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), Info.Color * 0.35f); }
 	GunMesh->SetRelativeScale3D(Info.GunScale);
 	GunRig->SetWeapon(Weapon, GetHeroInfo().Color);
+	GunRig->SetKnife(bKnifeOut);
 	Puppet->SetHeldGun(Weapon, GetHeroInfo().Color * 0.5f);
 }
 
@@ -94,15 +96,116 @@ void ADawnRunCharacter::OnRep_Weapon()
 	DrawGunLook();
 }
 
-void ADawnRunCharacter::SelectSlot1() { if (ActiveSlot != 0) { CycleWeapon(); } }
-void ADawnRunCharacter::SelectSlot2() { if (ActiveSlot != 1) { CycleWeapon(); } }
+void ADawnRunCharacter::SelectSlot1() { PickSlot(0); }
+void ADawnRunCharacter::SelectSlot2() { PickSlot(1); }
 
+void ADawnRunCharacter::PickSlot(uint8 Slot)
+{
+	if (IsOut() || (Slot == ActiveSlot && !bKnifeOut)) { return; }
+	if (Slot != ActiveSlot && OtherWeapon == EWeapon::None) { return; }   // nothing in that slot yet
+	FireReleased();
+	DawnRunFX::Sound2D(GetWorld(), ::GetWeaponInfo(Slot == ActiveSlot ? Weapon : OtherWeapon).ReloadSound, 0.35f, 1.4f);
+	if (bKnifeOut) { ServerSetKnife(false); }
+	if (Slot != ActiveSlot) { ServerSelectSlot(Slot); }
+}
+
+void ADawnRunCharacter::SelectKnife()
+{
+	if (IsOut() || bKnifeOut) { return; }
+	FireReleased();
+	DawnRunFX::Sound2D(GetWorld(), TEXT("S_Shove"), 0.3f, 1.8f);
+	ServerSetKnife(true);
+}
+
+// Mouse wheel: gun 1 -> gun 2 -> knife -> gun 1 (an empty gun 2 slot is skipped).
 void ADawnRunCharacter::CycleWeapon()
 {
-	if (IsOut() || OtherWeapon == EWeapon::None) { return; }
-	FireReleased();
-	DawnRunFX::Sound2D(GetWorld(), ::GetWeaponInfo(OtherWeapon).ReloadSound, 0.35f, 1.4f);
-	ServerSelectSlot(ActiveSlot == 0 ? 1 : 0);
+	if (IsOut()) { return; }
+	if (bKnifeOut) { PickSlot(OtherWeapon != EWeapon::None ? 0 : ActiveSlot); return; }
+	if (ActiveSlot == 0 && OtherWeapon != EWeapon::None) { PickSlot(1); return; }
+	SelectKnife();
+}
+
+void ADawnRunCharacter::SwitchFromEmptyGun()
+{
+	if (OtherWeapon != EWeapon::None && StashMag + StashReserve > 0) { PickSlot(ActiveSlot == 0 ? 1 : 0); }
+	else { SelectKnife(); }
+}
+
+void ADawnRunCharacter::ServerSetKnife_Implementation(bool bOut)
+{
+	if (IsOut() || bOut == bKnifeOut) { return; }
+	GetWorldTimerManager().ClearTimer(ReloadTimer);
+	bReloading = false;
+	bKnifeOut = bOut;
+	OnRep_Weapon();
+}
+
+void ADawnRunCharacter::KnifeSwing()
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	if (IsOut() || IsPinned() || Now < KnifeReadyLocal) { return; }
+	KnifeReadyLocal = Now + KnifeCooldown;
+	GunRig->Slash();
+	DawnRunFX::Sound2D(GetWorld(), TEXT("S_Shove"), 0.55f, 1.6f);
+	const FVector Start = Camera->GetComponentLocation();
+	const FVector Dir = GetControlRotation().Vector();
+	// Local preview so the cut lands with blood at once; the server decides the damage.
+	FHitResult Hit;
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(DawnRunKnifePreview), false, this);
+	if (GetWorld()->SweepSingleByChannel(Hit, Start, Start + Dir * KnifeRange, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(22.f), Q)
+		&& Cast<ADawnRunZombie>(Hit.GetActor()))
+	{
+		DawnRunFX::Blood(GetWorld(), Hit.ImpactPoint, Dir);
+		AddShake(0.12f);
+	}
+	ServerKnife(Start, Dir);
+}
+
+void ADawnRunCharacter::ServerKnife_Implementation(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction)
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	if (IsOut() || IsPinned() || !bKnifeOut || Now < KnifeReadyServer) { return; }
+	if (FVector::DistSquared(Start, Camera->GetComponentLocation()) > FMath::Square(350.f)) { return; }
+	KnifeReadyServer = Now + KnifeCooldown * 0.85f;   // a little slack for bunched packets
+
+	// The first zombie along the cut (a fat sweep, so a slash forgives a little aim) ...
+	const FVector Dir(Direction);
+	FHitResult Hit;
+	bool bFound = false;
+	TArray<FHitResult> Hits;
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(DawnRunKnife), false, this);
+	GetWorld()->SweepMultiByChannel(Hits, Start, Start + Dir * KnifeRange, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(22.f), Q);
+	for (const FHitResult& H : Hits)
+	{
+		const ADawnRunZombie* Z = Cast<ADawnRunZombie>(H.GetActor());
+		if (Z && !Z->IsDead()) { Hit = H; bFound = true; break; }
+		if (H.bBlockingHit && !Z) { break; }   // a wall in the way
+	}
+	// ... or, failing that, the nearest one right in front (the sweep can slip past thin limbs).
+	if (!bFound)
+	{
+		float Best = KnifeRange + 40.f;
+		for (TActorIterator<ADawnRunZombie> It(GetWorld()); It; ++It)
+		{
+			if (It->IsDead()) { continue; }
+			const FVector To = It->GetActorLocation() - GetActorLocation();
+			const float D = To.Size2D();
+			if (D < Best && FVector::DotProduct(To.GetSafeNormal2D(), Dir.GetSafeNormal2D()) > 0.7f)
+			{
+				Best = D;
+				Hit = FHitResult(*It, nullptr, Start + Dir * D, -Dir);
+				bFound = true;
+			}
+		}
+	}
+	if (!bFound) { return; }
+
+	ADawnRunZombie* Z = Cast<ADawnRunZombie>(Hit.GetActor());
+	const float Done = UGameplayStatics::ApplyPointDamage(Z, KnifeDamage, Dir, Hit, GetController(), this, UDamageType::StaticClass());
+	ClientConfirmHit(Z->IsDead(), Z->WasLastHitHeadshot());
+	if (Done >= 0.5f) { ClientDamageNumber(Hit.ImpactPoint, FMath::RoundToInt(Done), Z->WasLastHitHeadshot(), Z->IsDead()); }
+	if (!Z->IsDead()) { Z->Stun(0.25f); }   // a short flinch, not a free escape
 }
 
 void ADawnRunCharacter::ServerSelectSlot_Implementation(uint8 Slot)
@@ -165,6 +268,7 @@ void ADawnRunCharacter::GiveWeapon(EWeapon NewWeapon, int32 Mag, int32 Reserve)
 
 	GetWorldTimerManager().ClearTimer(ReloadTimer);
 	bReloading = false;
+	bKnifeOut = false;   // a new gun goes straight into your hands
 	if (OtherWeapon == EWeapon::None)
 	{
 		// Free slot: the current gun goes on your back, the new one into your hands.

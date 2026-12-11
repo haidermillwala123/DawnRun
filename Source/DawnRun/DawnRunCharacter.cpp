@@ -26,6 +26,10 @@
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
+#include "HAL/IConsoleManager.h"
+
+// Dev auto-shoot only: the bot fights with the knife instead of its guns (melee test).
+static TAutoConsoleVariable<int32> CVarDevKnife(TEXT("dawnrun.DevKnife"), 0, TEXT("1 = the dev auto-shoot bot uses the knife"));
 
 ADawnRunCharacter::ADawnRunCharacter()
 {
@@ -109,6 +113,7 @@ void ADawnRunCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, StashMag, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, StashReserve, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, ActiveSlot, COND_OwnerOnly);
+	DOREPLIFETIME(ADawnRunCharacter, bKnifeOut);
 	DOREPLIFETIME(ADawnRunCharacter, bDead);
 	DOREPLIFETIME(ADawnRunCharacter, bHasCure);
 	DOREPLIFETIME(ADawnRunCharacter, SolAuraUntil);
@@ -149,6 +154,7 @@ void ADawnRunCharacter::BuildInput()
 	UltAction = NewObject<UInputAction>(this, TEXT("IA_Ultimate"));
 	Slot1Action = NewObject<UInputAction>(this, TEXT("IA_Slot1"));
 	Slot2Action = NewObject<UInputAction>(this, TEXT("IA_Slot2"));
+	Slot3Action = NewObject<UInputAction>(this, TEXT("IA_Slot3"));
 	CycleAction = NewObject<UInputAction>(this, TEXT("IA_CycleWeapon"));
 	PickupAction = NewObject<UInputAction>(this, TEXT("IA_PickupWeapon"));
 	SprintAction = NewObject<UInputAction>(this, TEXT("IA_Sprint"));
@@ -188,6 +194,7 @@ void ADawnRunCharacter::BuildInput()
 	MappingContext->MapKey(UltAction, EKeys::X);
 	MappingContext->MapKey(Slot1Action, EKeys::One);
 	MappingContext->MapKey(Slot2Action, EKeys::Two);
+	MappingContext->MapKey(Slot3Action, EKeys::Three);
 	MappingContext->MapKey(CycleAction, EKeys::MouseScrollUp);
 	MappingContext->MapKey(CycleAction, EKeys::MouseScrollDown);
 	MappingContext->MapKey(PickupAction, EKeys::E);
@@ -242,6 +249,7 @@ void ADawnRunCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	Input->BindAction(UltAction, ETriggerEvent::Started, this, &ADawnRunCharacter::UltPressed);
 	Input->BindAction(Slot1Action, ETriggerEvent::Started, this, &ADawnRunCharacter::SelectSlot1);
 	Input->BindAction(Slot2Action, ETriggerEvent::Started, this, &ADawnRunCharacter::SelectSlot2);
+	Input->BindAction(Slot3Action, ETriggerEvent::Started, this, &ADawnRunCharacter::SelectKnife);
 	Input->BindAction(CycleAction, ETriggerEvent::Started, this, &ADawnRunCharacter::CycleWeapon);
 	Input->BindAction(PickupAction, ETriggerEvent::Started, this, &ADawnRunCharacter::PickupPressed);
 	Input->BindAction(SprintAction, ETriggerEvent::Started, this, &ADawnRunCharacter::SprintPressed);
@@ -268,9 +276,15 @@ void ADawnRunCharacter::Look(const FInputActionValue& Value)
 
 void ADawnRunCharacter::FirePressed()
 {
+	// No shooting through a cutscene: the horde is frozen and the camera is elsewhere.
+	if (const ADawnRunGameState* GS = GetWorld()->GetGameState<ADawnRunGameState>())
+	{
+		if (!GS->CutsceneId.IsNone() && !GS->IsRunOver()) { return; }
+	}
 	// Full auto while held.
 	FireOnce();
-	GetWorldTimerManager().SetTimer(AutoFireTimer, this, &ADawnRunCharacter::FireOnce, FireInterval, true);
+	// Holding the button with the knife keeps slashing at its own pace.
+	GetWorldTimerManager().SetTimer(AutoFireTimer, this, &ADawnRunCharacter::FireOnce, bKnifeOut ? KnifeCooldown : FireInterval, true);
 }
 
 void ADawnRunCharacter::FireReleased()
@@ -280,8 +294,14 @@ void ADawnRunCharacter::FireReleased()
 
 void ADawnRunCharacter::FireOnce()
 {
+	if (bKnifeOut) { KnifeSwing(); return; }
 	if (IsOut() || bReloading || IsPinned()) { return; }
-	if (AmmoInMag <= 0) { FireReleased(); ReloadPressed(); return; }
+	if (AmmoInMag <= 0)
+	{
+		FireReleased();
+		if (AmmoReserve > 0) { ReloadPressed(); } else { SwitchFromEmptyGun(); }
+		return;
+	}
 
 	const FVector Start = Camera->GetComponentLocation();
 	const FVector Direction = GetControlRotation().Vector();
@@ -306,14 +326,23 @@ void ADawnRunCharacter::FireOnce()
 
 void ADawnRunCharacter::DevShootAt(const FVector& Target)
 {
-	if (AmmoInMag <= 0) { ServerReload_Implementation(); return; }
 	const FVector Start = Camera->GetComponentLocation();
+	// Dry guns: the dev bot fights on with the knife, so the melee path gets exercised too.
+	const bool bDevKnife = CVarDevKnife.GetValueOnGameThread() != 0;
+	if ((bDevKnife || (AmmoInMag <= 0 && AmmoReserve <= 0)) && !bKnifeOut) { ServerSetKnife_Implementation(true); }
+	if (bKnifeOut)
+	{
+		if (!bDevKnife && AmmoInMag + AmmoReserve > 0) { ServerSetKnife_Implementation(false); return; }
+		ServerKnife_Implementation(Start, (Target - Start).GetSafeNormal());
+		return;
+	}
+	if (AmmoInMag <= 0) { ServerReload_Implementation(); return; }
 	ServerFire_Implementation(Start, (Target - Start).GetSafeNormal());
 }
 
 void ADawnRunCharacter::ReloadPressed()
 {
-	if (!bDowned && !bReloading && AmmoInMag < MagSize && AmmoReserve > 0)
+	if (!bDowned && !bKnifeOut && !bReloading && AmmoInMag < MagSize && AmmoReserve > 0)
 	{
 		DawnRunFX::Sound2D(GetWorld(), GetWeaponInfo().ReloadSound, 0.7f);
 		ServerReload();
@@ -322,7 +351,7 @@ void ADawnRunCharacter::ReloadPressed()
 
 void ADawnRunCharacter::ServerReload_Implementation()
 {
-	if (bDowned || bReloading || AmmoInMag >= MagSize || AmmoReserve <= 0) { return; }
+	if (bDowned || bKnifeOut || bReloading || AmmoInMag >= MagSize || AmmoReserve <= 0) { return; }
 	bReloading = true;
 	// The cure carrier reloads at half speed (GAME_DESIGN section 4).
 	GetWorldTimerManager().SetTimer(ReloadTimer, this, &ADawnRunCharacter::FinishReload, GetWeaponInfo().ReloadSeconds * (bHasCure ? 2.f : 1.f), false);
@@ -393,7 +422,7 @@ void ADawnRunCharacter::ClientConfirmHit_Implementation(bool bKill, bool bHeadsh
 void ADawnRunCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction)
 {
 	const float Now = GetWorld()->GetTimeSeconds();
-	if (IsOut() || IsPinned() || bReloading || AmmoInMag <= 0) { return; }
+	if (IsOut() || IsPinned() || bReloading || bKnifeOut || AmmoInMag <= 0) { return; }
 
 	// Fire-rate guard as a small bucket (up to 2 shots banked) instead of a hard minimum gap:
 	// the client's timer is steady, but packets arrive bunched, and a hard gap dropped real shots.

@@ -448,6 +448,21 @@ void UDawnRunGunRig::EnsureParts()
 	}
 	Flash->SetVisibility(false);
 
+	// Combat knife (built from basic shapes like the old block guns): a steel blade on a dark grip,
+	// held edge forward in the right hand. Hidden until the knife is drawn.
+	Blade = Make(Pivot);
+	Handle = Make(Pivot);
+	Blade->SetStaticMesh(DawnRunArt::Basic(TEXT("Cube")));
+	Blade->SetRelativeScale3D(FVector(0.2f, 0.008f, 0.032f));
+	Blade->SetRelativeLocation(FVector(17.f, 0.f, 1.f));
+	Blade->SetMaterial(0, DawnRunArt::Paint(this, FLinearColor(0.55f, 0.56f, 0.58f), 0.22f, 1.f));
+	Handle->SetStaticMesh(DawnRunArt::Basic(TEXT("Cube")));
+	Handle->SetRelativeScale3D(FVector(0.11f, 0.026f, 0.034f));
+	Handle->SetRelativeLocation(FVector(1.5f, 0.f, 0.f));
+	Handle->SetMaterial(0, DawnRunArt::Paint(this, FLinearColor(0.03f, 0.028f, 0.025f), 0.8f));
+	Blade->SetVisibility(false);
+	Handle->SetVisibility(false);
+
 	// Gloved hands and forearms, from the body set (dark tactical gloves, sleeves in cloth colour).
 	UStaticMesh* Forearm = DawnRunArt::Mesh(TEXT("SM_Body_Forearm"));
 	for (UStaticMeshComponent* Hand : { HandR.Get(), HandL.Get() })
@@ -479,7 +494,8 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	const FWeaponInfo& Info = GetWeaponInfo(W);
 	Length = DawnRunArt::GunLength(W);
 	const bool bPistol = W == EWeapon::Magnum || W == EWeapon::MachinePistol;
-	BaseOffset = bPistol ? FVector(38.f, 12.f, -17.f) : FVector(36.f, 15.f, -21.f);
+	GunOffset = bPistol ? FVector(38.f, 12.f, -17.f) : FVector(36.f, 15.f, -21.f);
+	BaseOffset = bKnife ? FVector(32.f, 14.f, -17.f) : GunOffset;
 
 	UStaticMesh* M = DawnRunArt::Mesh(DawnRunArt::GunMeshName(W));
 	bHasModel = M != nullptr;
@@ -536,6 +552,24 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	const FRotator LeftRot(95.f, 28.f, 0.f);
 	HandL->SetRelativeRotation(LeftRot);
 	HandL->SetRelativeLocation(Fore - LeftRot.RotateVector(FVector(0.f, 0.f, -HandLen)));
+	// A gun picked up with the knife drawn stays on the back until the player switches to it.
+	if (bKnife) { Gun->SetVisibility(false); Mag->SetVisibility(false); HandL->SetVisibility(false); }
+}
+
+void UDawnRunGunRig::SetKnife(bool bInKnife)
+{
+	EnsureParts();
+	if (bInKnife == bKnife) { return; }
+	bKnife = bInKnife;
+	SwapAge = 0.f;
+	ReloadLength = 0.f;
+	SlashAge = 10.f;
+	BaseOffset = bKnife ? FVector(32.f, 14.f, -17.f) : GunOffset;
+	Gun->SetVisibility(!bKnife);
+	Mag->SetVisibility(!bKnife && Mag->GetStaticMesh() != nullptr && Weapon != EWeapon::Shotgun);
+	HandL->SetVisibility(!bKnife && HandL->GetStaticMesh() != nullptr);
+	Blade->SetVisibility(bKnife);
+	Handle->SetVisibility(bKnife);
 }
 
 void UDawnRunGunRig::Kick(float Strength)
@@ -639,6 +673,20 @@ void UDawnRunGunRig::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 	SwapAge += Dt;
 	const float SwapDown = SwapAge < 0.4f ? 1.f - Ease(SwapAge / 0.4f) : 0.f;
 
+	// --- Knife slash: wind up, a fast diagonal cut across the view, recover. Alternates sides.
+	FVector SlashPos = FVector::ZeroVector;
+	FRotator SlashRot = FRotator::ZeroRotator;
+	SlashAge += Dt;
+	if (bKnife && SlashAge < 0.38f)
+	{
+		const float T = SlashAge / 0.38f;
+		const float Wind = Ramp(T, 0.f, 0.18f) * (1.f - Ramp(T, 0.18f, 0.32f));
+		const float Cut = Ease(Ramp(T, 0.18f, 0.45f)) * (1.f - Ramp(T, 0.6f, 1.f));
+		const float Side = bSlashLeft ? -1.f : 1.f;
+		SlashPos = FVector(-6.f * Wind + 16.f * Cut, (8.f * Wind - 22.f * Cut) * Side, 6.f * Wind - 4.f * Cut);
+		SlashRot = FRotator(14.f * Wind - 10.f * Cut, (25.f * Wind - 70.f * Cut) * Side, (-30.f * Wind + 80.f * Cut) * Side);
+	}
+
 	// --- Muzzle flash: two frames, random size.
 	FlashAge += Dt;
 	if (Flash)
@@ -648,12 +696,12 @@ void UDawnRunGunRig::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 		if (bOn && FlashMID) { FlashMID->SetVectorParameterValue(TEXT("Color"), FLinearColor(40.f, 22.f, 8.f) * FMath::FRandRange(0.7f, 1.3f)); }
 	}
 
-	const FVector Loc = BaseOffset + Bob + RecoilPos + ReloadPos
+	const FVector Loc = BaseOffset + Bob + RecoilPos + ReloadPos + SlashPos
 		+ FVector(-5.f, -5.f, -7.f) * SprintBlend
 		+ FVector(0.f, Sway.X * 0.35f, Sway.Y * 0.35f - 3.f * LandDip - 22.f * SwapDown);
 	const FRotator Rot = FRotator(Sway.Y + RecoilRot.Pitch - 18.f * SprintBlend - 25.f * SwapDown + ReloadRot.Pitch,
 		Sway.X + RecoilRot.Yaw - 38.f * SprintBlend + ReloadRot.Yaw,
-		RecoilRot.Roll + Sway.X * 1.5f + 22.f * SprintBlend + ReloadRot.Roll + FMath::Sin(BobPhase) * 1.2f * K);
+		RecoilRot.Roll + Sway.X * 1.5f + 22.f * SprintBlend + ReloadRot.Roll + FMath::Sin(BobPhase) * 1.2f * K) + SlashRot;
 	Pivot->SetRelativeLocationAndRotation(Loc, Rot);
 }
 

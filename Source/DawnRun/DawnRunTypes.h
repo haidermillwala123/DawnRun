@@ -73,10 +73,10 @@ struct FHeroInfo
 inline const FHeroInfo& GetHeroInfo(EHero Hero)
 {
 	static const FHeroInfo Infos[] = {
-		{ TEXT("CINDER"), TEXT("DEMOLITIONS"), TEXT("STICKY BOMB"), FLinearColor(1.f, 0.48f, 0.18f), TEXT("ASSAULT RIFLE"), 25.f, 0.12f, 1, 0.6f, 10000.f, 30, 120, 0.35f, 12.f },
-		{ TEXT("SOL"), TEXT("MEDIC"), TEXT("HEAL AURA"), FLinearColor(0.24f, 0.86f, 0.52f), TEXT("SMG"), 16.f, 0.075f, 1, 1.6f, 6000.f, 40, 160, 0.22f, 12.f },
-		{ TEXT("ANVIL"), TEXT("TANK"), TEXT("SHIELD WALL"), FLinearColor(0.9f, 0.93f, 0.96f), TEXT("SHOTGUN"), 14.f, 0.85f, 8, 6.f, 2500.f, 8, 32, 1.4f, 15.f },
-		{ TEXT("KITE"), TEXT("SCOUT"), TEXT("SCAN PULSE"), FLinearColor(0.35f, 0.66f, 1.f), TEXT("MARKSMAN RIFLE"), 70.f, 0.4f, 1, 0.f, 15000.f, 10, 40, 1.1f, 15.f },
+		{ TEXT("CINDER"), TEXT("DEMOLITIONS"), TEXT("STICKY BOMB"), FLinearColor(1.f, 0.48f, 0.18f), TEXT("ASSAULT RIFLE"), 32.f, 0.12f, 1, 0.6f, 10000.f, 30, 180, 0.35f, 12.f },
+		{ TEXT("SOL"), TEXT("MEDIC"), TEXT("HEAL AURA"), FLinearColor(0.24f, 0.86f, 0.52f), TEXT("SMG"), 21.f, 0.075f, 1, 1.6f, 6000.f, 40, 240, 0.22f, 12.f },
+		{ TEXT("ANVIL"), TEXT("TANK"), TEXT("SHIELD WALL"), FLinearColor(0.9f, 0.93f, 0.96f), TEXT("SHOTGUN"), 17.f, 0.85f, 8, 6.f, 2500.f, 8, 48, 1.4f, 15.f },
+		{ TEXT("KITE"), TEXT("SCOUT"), TEXT("SCAN PULSE"), FLinearColor(0.35f, 0.66f, 1.f), TEXT("MARKSMAN RIFLE"), 80.f, 0.4f, 1, 0.f, 15000.f, 10, 60, 1.1f, 15.f },
 	};
 	return Infos[FMath::Clamp(int32(Hero), 0, 3)];
 }
@@ -102,6 +102,8 @@ constexpr int32 NumWeapons = int32(EWeapon::None);
 constexpr int32 FirstFoundWeapon = int32(EWeapon::LMG);
 
 // Per-gun numbers. Plain data, read on every machine.
+// Balance (Dec 2026): a Walker (60 hp) takes 2 rifle body shots or 1 headshot (3x); slow guns hit hard,
+// fast guns spend more bullets per kill. Reserves are ~1.5x the old ones; max reserve is twice StartReserve.
 struct FWeaponInfo
 {
 	const TCHAR* Name;
@@ -125,16 +127,16 @@ struct FWeaponInfo
 inline const FWeaponInfo& GetWeaponInfo(EWeapon Weapon)
 {
 	static const FWeaponInfo Infos[] = {
-		{ TEXT("ASSAULT RIFLE"),   25.f, 0.12f,  1, 0.6f, 10000.f, 30, 120, 0.35f, 1.6f, 1, TEXT("S_Fire_Rifle"),    1.0f,  TEXT("S_Reload_Rifle"),    FLinearColor(1.f, 0.48f, 0.18f),  FVector(0.5f, 0.06f, 0.08f) },
-		{ TEXT("SMG"),             16.f, 0.075f, 1, 1.6f,  6000.f, 40, 160, 0.22f, 1.4f, 1, TEXT("S_Fire_SMG"),      1.0f,  TEXT("S_Reload_Rifle"),    FLinearColor(0.24f, 0.86f, 0.52f), FVector(0.35f, 0.06f, 0.09f) },
-		{ TEXT("SHOTGUN"),         14.f, 0.85f,  8, 6.0f,  2500.f,  8,  32, 1.4f,  2.2f, 1, TEXT("S_Fire_Shotgun"),  1.0f,  TEXT("S_Reload_Shotgun"),  FLinearColor(0.9f, 0.93f, 0.96f),  FVector(0.45f, 0.09f, 0.1f) },
-		{ TEXT("MARKSMAN RIFLE"),  70.f, 0.4f,   1, 0.0f, 15000.f, 10,  40, 1.1f,  1.8f, 2, TEXT("S_Fire_Marksman"), 1.0f,  TEXT("S_Reload_Marksman"), FLinearColor(0.35f, 0.66f, 1.f),   FVector(0.75f, 0.05f, 0.07f) },
+		{ TEXT("ASSAULT RIFLE"),   32.f, 0.12f,  1, 0.6f, 10000.f, 30, 180, 0.35f, 1.6f, 1, TEXT("S_Fire_Rifle"),    1.0f,  TEXT("S_Reload_Rifle"),    FLinearColor(1.f, 0.48f, 0.18f),  FVector(0.5f, 0.06f, 0.08f) },
+		{ TEXT("SMG"),             21.f, 0.075f, 1, 1.6f,  6000.f, 40, 240, 0.22f, 1.4f, 1, TEXT("S_Fire_SMG"),      1.0f,  TEXT("S_Reload_Rifle"),    FLinearColor(0.24f, 0.86f, 0.52f), FVector(0.35f, 0.06f, 0.09f) },
+		{ TEXT("SHOTGUN"),         17.f, 0.85f,  8, 6.0f,  2500.f,  8,  48, 1.4f,  2.2f, 1, TEXT("S_Fire_Shotgun"),  1.0f,  TEXT("S_Reload_Shotgun"),  FLinearColor(0.9f, 0.93f, 0.96f),  FVector(0.45f, 0.09f, 0.1f) },
+		{ TEXT("MARKSMAN RIFLE"),  80.f, 0.4f,   1, 0.0f, 15000.f, 10,  60, 1.1f,  1.8f, 2, TEXT("S_Fire_Marksman"), 1.0f,  TEXT("S_Reload_Marksman"), FLinearColor(0.35f, 0.66f, 1.f),   FVector(0.75f, 0.05f, 0.07f) },
 		// Found on the ground.
-		{ TEXT("LMG"),             22.f, 0.09f,  1, 1.4f,  9000.f, 80, 160, 0.3f,  3.2f, 1, TEXT("S_Fire_Rifle"),    0.85f, TEXT("S_Reload_Rifle"),    FLinearColor(1.f, 0.3f, 0.2f),    FVector(0.65f, 0.1f, 0.12f) },
-		{ TEXT("MAGNUM"),          90.f, 0.5f,   1, 0.2f,  8000.f,  6,  30, 1.6f,  2.0f, 2, TEXT("S_Fire_Marksman"), 1.25f, TEXT("S_Reload_Marksman"), FLinearColor(1.f, 0.85f, 0.3f),   FVector(0.25f, 0.05f, 0.1f) },
-		{ TEXT("AUTO SHOTGUN"),    11.f, 0.3f,   7, 7.0f,  2200.f, 12,  36, 0.9f,  2.4f, 1, TEXT("S_Fire_Shotgun"),  1.15f, TEXT("S_Reload_Shotgun"),  FLinearColor(0.95f, 0.45f, 0.9f), FVector(0.5f, 0.11f, 0.11f) },
-		{ TEXT("SNIPER"),         180.f, 1.2f,   1, 0.0f, 20000.f,  5,  20, 2.2f,  2.6f, 4, TEXT("S_Fire_Marksman"), 0.8f,  TEXT("S_Reload_Marksman"), FLinearColor(0.6f, 0.4f, 1.f),    FVector(0.9f, 0.05f, 0.07f) },
-		{ TEXT("MACHINE PISTOL"),  12.f, 0.055f, 1, 2.6f,  4000.f, 32, 192, 0.15f, 1.2f, 1, TEXT("S_Fire_SMG"),      1.25f, TEXT("S_Reload_Rifle"),    FLinearColor(0.3f, 1.f, 0.9f),    FVector(0.22f, 0.05f, 0.09f) },
+		{ TEXT("LMG"),             27.f, 0.09f,  1, 1.4f,  9000.f, 80, 240, 0.3f,  3.2f, 1, TEXT("S_Fire_Rifle"),    0.85f, TEXT("S_Reload_Rifle"),    FLinearColor(1.f, 0.3f, 0.2f),    FVector(0.65f, 0.1f, 0.12f) },
+		{ TEXT("MAGNUM"),         110.f, 0.5f,   1, 0.2f,  8000.f,  6,  42, 1.6f,  2.0f, 2, TEXT("S_Fire_Marksman"), 1.25f, TEXT("S_Reload_Marksman"), FLinearColor(1.f, 0.85f, 0.3f),   FVector(0.25f, 0.05f, 0.1f) },
+		{ TEXT("AUTO SHOTGUN"),    14.f, 0.3f,   7, 7.0f,  2200.f, 12,  60, 0.9f,  2.4f, 1, TEXT("S_Fire_Shotgun"),  1.15f, TEXT("S_Reload_Shotgun"),  FLinearColor(0.95f, 0.45f, 0.9f), FVector(0.5f, 0.11f, 0.11f) },
+		{ TEXT("SNIPER"),         220.f, 1.2f,   1, 0.0f, 20000.f,  5,  30, 2.2f,  2.6f, 4, TEXT("S_Fire_Marksman"), 0.8f,  TEXT("S_Reload_Marksman"), FLinearColor(0.6f, 0.4f, 1.f),    FVector(0.9f, 0.05f, 0.07f) },
+		{ TEXT("MACHINE PISTOL"),  16.f, 0.055f, 1, 2.6f,  4000.f, 32, 256, 0.15f, 1.2f, 1, TEXT("S_Fire_SMG"),      1.25f, TEXT("S_Reload_Rifle"),    FLinearColor(0.3f, 1.f, 0.9f),    FVector(0.22f, 0.05f, 0.09f) },
 	};
 	static_assert(UE_ARRAY_COUNT(Infos) == NumWeapons, "One FWeaponInfo per EWeapon");
 	return Infos[FMath::Clamp(int32(Weapon), 0, NumWeapons - 1)];

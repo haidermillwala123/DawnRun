@@ -86,6 +86,10 @@ public:
 	int32 GetOtherMag() const { return StashMag; }
 	int32 GetOtherReserve() const { return StashReserve; }
 	uint8 GetActiveSlot() const { return ActiveSlot; }
+	// Slot 3: the knife. Always carried, never runs dry. 3 selects it, the wheel cycles gun 1 -> gun 2 -> knife.
+	bool IsKnifeOut() const { return bKnifeOut; }
+	// Local time the knife can swing again (owner only), for the HUD.
+	float GetKnifeReadyTime() const { return KnifeReadyLocal; }
 	// Nearest gun on the ground within reach, or null. Safe to call on any machine.
 	class ADawnRunWeaponPickup* FindWeaponPickup() const;
 	// Server: put a gun in the player's hands (merges ammo if they already carry that gun).
@@ -129,6 +133,16 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
 	float WeaponPickupRange = 220.f;
+
+	// Knife: kills a Walker in two body stabs or one to the head, but only from inside its own reach (170).
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Knife")
+	float KnifeDamage = 45.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Knife")
+	float KnifeRange = 165.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Knife")
+	float KnifeCooldown = 0.55f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Revive")
 	float ReviveRange = 200.f;
@@ -235,6 +249,20 @@ protected:
 
 	UPROPERTY(Replicated)
 	uint8 ActiveSlot = 0;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
+	bool bKnifeOut = false;
+	float KnifeReadyLocal = 0.f;
+	float KnifeReadyServer = 0.f;
+	void SelectKnife();
+	void PickSlot(uint8 Slot);
+	void KnifeSwing();
+	// Out of ammo in both guns: hand the player the knife instead of clicking an empty gun.
+	void SwitchFromEmptyGun();
+	UFUNCTION(Server, Reliable)
+	void ServerSetKnife(bool bOut);
+	UFUNCTION(Server, Reliable)
+	void ServerKnife(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction);
 
 	UFUNCTION()
 	void OnRep_Weapon();
@@ -436,6 +464,8 @@ private:
 	TObjectPtr<UInputAction> Slot1Action;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> Slot2Action;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> Slot3Action;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> CycleAction;
 	UPROPERTY(Transient)

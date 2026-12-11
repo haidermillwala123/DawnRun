@@ -91,6 +91,7 @@ protected:
 	class UAnimSequenceBase* PlayingLoop = nullptr;
 	float AttackAnimUntil = 0.f;
 	bool ApplySkeletalBody();
+	void ApplySkinLook();
 	void TickBodyAnim();
 	void PlayOneShot(class UAnimSequenceBase* Anim, float Rate, float MaxSeconds);
 

@@ -107,6 +107,9 @@ public:
 	void Kick(float Strength);
 	void StartReload(float Seconds);
 	void CancelReload() { ReloadLength = 0.f; }
+	// Knife in hand instead of the gun (lower-and-raise like a gun swap), and one slash.
+	void SetKnife(bool bKnife);
+	void Slash() { SlashAge = 0.f; bSlashLeft = !bSlashLeft; }
 	// Inputs from the character each frame.
 	void SetState(float InSpeed, bool bInSprinting, bool bInGrounded) { Speed = InSpeed; bSprinting = bInSprinting; bGrounded = bInGrounded; }
 	// World-space muzzle tip (falls back to the rig's own location).
@@ -122,6 +125,12 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> HandL;
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Flash;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> FlashMID;
+	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Blade;
+	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Handle;
+	bool bKnife = false;
+	bool bSlashLeft = false;
+	float SlashAge = 10.f;
+	FVector GunOffset = FVector(36.f, 15.f, -21.f);
 
 	void EnsureParts();
 	EWeapon Weapon = EWeapon::None;

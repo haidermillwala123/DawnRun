@@ -105,7 +105,9 @@ private:
 	void RefreshObjective();
 	void TickMission(float DeltaSeconds, const TArray<ADawnRunCharacter*>& Players);
 	void TickDev(float DeltaSeconds, const TArray<ADawnRunCharacter*>& Players);
-	void EndRun(bool bWon, const FString& Why);
+	// bDeath: the squad went down, so the end plays a slow-motion beat before the end card.
+	void EndRun(bool bWon, const FString& Why, bool bDeath = false);
+	void FinishEndRun(bool bWon);
 	void RestartRun();
 	void PlayCutscene(FName Id, float Seconds);
 	bool IsCutscenePlaying() const;
@@ -164,6 +166,8 @@ private:
 	float Mix[4] = { 1.f, 0.35f, 0.12f, 0.03f };
 	float Intensity = 1.f;
 	FTimerHandle RestartTimer;
+	FTimerHandle SlowMoTimer;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 	// Dev auto-run state (members, so ServerTravel resets them).
 	bool bDevDropped = false;

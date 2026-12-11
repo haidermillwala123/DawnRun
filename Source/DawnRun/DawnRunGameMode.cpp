@@ -108,6 +108,8 @@ FVector ADawnRunGameMode::SquadCentre() const
 void ADawnRunGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
 {
 	Super::InitGame(MapName, Options, ErrorMessage);
+	// A fresh run always starts at normal speed, whatever the last one ended on.
+	UGameplayStatics::SetGlobalTimeDilation(GetWorld(), 1.f);
 	const FString D = UGameplayStatics::ParseOption(Options, TEXT("difficulty"));
 	if (D.Equals(TEXT("Easy"), ESearchCase::IgnoreCase)) { Difficulty = EDifficulty::Easy; }
 	else if (D.Equals(TEXT("Hard"), ESearchCase::IgnoreCase)) { Difficulty = EDifficulty::Hard; }
@@ -277,7 +279,7 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 			UE_LOG(LogDawnRun, Log, TEXT("M2 version %d at %s"), GS->MissionVersion, *KeySpot->GetName());
 		}
 		PushAlert(bB ? TEXT("M2  DORSEY TURNED. HE HAS THE KEYCARD.") : TEXT("M2  FIND DORSEY'S KEYCARD"));
-		PlayCutscene(TEXT("CS03"), 14.f);
+		PlayCutscene(TEXT("CS03"), 8.f);
 		break;
 
 	case ERunPhase::SafeRoom1:
@@ -295,7 +297,7 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 		PowerProgress = 0.f;
 		GS->bPowerOn = false;
 		PushAlert(bB ? TEXT("M3  THE LAB HAS NO POWER. FIND THE SWITCH.") : TEXT("M3  DEFEND LAB B3 FOR 90 SECONDS"));
-		PlayCutscene(TEXT("CS04"), 14.f);
+		PlayCutscene(TEXT("CS04"), 8.f);
 		break;
 
 	case ERunPhase::Roof:
@@ -534,7 +536,7 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 	if (!bIntroPlayed)
 	{
 		bIntroPlayed = true;
-		PlayCutscene(TEXT("CS01"), 14.f);
+		PlayCutscene(TEXT("CS01"), 7.f);
 	}
 
 	// Cutscenes pause the clock and freeze the horde; a majority vote or the timer ends them.
@@ -548,7 +550,7 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 			GS->CutsceneId = NAME_None;
 			SkipVoters.Reset();
 			GS->SkipVotes = 0;
-			if (bChain) { PlayCutscene(TEXT("CS02"), 14.f); return; }
+			if (bChain) { PlayCutscene(TEXT("CS02"), 7.f); return; }
 		}
 		else
 		{
@@ -745,15 +747,35 @@ void ADawnRunGameMode::ValeSay(const FString& Text)
 	UE_LOG(LogDawnRun, Log, TEXT("Vale: %s"), *Text);
 }
 
-void ADawnRunGameMode::EndRun(bool bWon, const FString& Why)
+void ADawnRunGameMode::EndRun(bool bWon, const FString& Why, bool bDeath)
 {
 	ADawnRunGameState* GS = RunState();
 	GS->Phase = bWon ? ERunPhase::Won : ERunPhase::Lost;
 	GS->ResultText = Why;
-	PlayCutscene(bWon ? TEXT("E1") : TEXT("E3"), 12.f);
 	UE_LOG(LogDawnRun, Warning, TEXT("Run %s: %s (kills %d, score %d)"), bWon ? TEXT("WON") : TEXT("LOST"), *Why, GS->Kills, GS->Score);
 	if (AI) { AI->OnRunEnd(bWon, Why); }
+	if (!bDeath) { FinishEndRun(bWon); return; }
+
+	// Death: everything runs at a fifth of normal speed for 2.5 real seconds (world timers run on
+	// dilated time, hence the scaled delay), then speed is restored before the end card and restart.
+	constexpr float Slow = 0.2f, RealSeconds = 2.5f;
+	UGameplayStatics::SetGlobalTimeDilation(GetWorld(), Slow);
+	GetWorldTimerManager().SetTimer(SlowMoTimer, FTimerDelegate::CreateWeakLambda(this, [this, bWon]() { FinishEndRun(bWon); }), RealSeconds * Slow, false);
+}
+
+void ADawnRunGameMode::FinishEndRun(bool bWon)
+{
+	UGameplayStatics::SetGlobalTimeDilation(GetWorld(), 1.f);
+	UE_LOG(LogDawnRun, Log, TEXT("End card: time dilation %.2f"), GetWorld()->GetWorldSettings()->TimeDilation);
+	PlayCutscene(bWon ? TEXT("E1") : TEXT("E3"), 12.f);
 	GetWorldTimerManager().SetTimer(RestartTimer, this, &ADawnRunGameMode::RestartRun, RestartDelaySeconds, false);
+}
+
+void ADawnRunGameMode::EndPlay(const EEndPlayReason::Type Reason)
+{
+	// Never leave the world slowed if the map changes mid-slow-motion.
+	if (UWorld* World = GetWorld()) { if (World->GetWorldSettings()) { World->GetWorldSettings()->SetTimeDilation(1.f); } }
+	Super::EndPlay(Reason);
 }
 
 void ADawnRunGameMode::RestartRun()
@@ -800,7 +822,7 @@ void ADawnRunGameMode::OnPlayerDownedChanged(ADawnRunCharacter* Character)
 	}
 	if (Players.Num() > 0 && Out == Players.Num() && !GS->IsRunOver())
 	{
-		EndRun(false, TEXT("The whole squad went down."));
+		EndRun(false, TEXT("The whole squad went down."), true);
 	}
 }
 
