@@ -257,7 +257,17 @@ ADawnRunWeaponPickup* ADawnRunWeaponPickup::SpawnWeapon(UWorld* World, EWeapon I
 
 EWeapon ADawnRunWeaponPickup::RandomFoundWeapon()
 {
-	return EWeapon(FMath::RandRange(FirstFoundWeapon, NumWeapons - 1));
+	// Shuffled bag: every found gun turns up once before any repeats, and never the same gun twice in a row.
+	static TArray<EWeapon> Bag;
+	static EWeapon Last = EWeapon::None;
+	if (Bag.IsEmpty())
+	{
+		for (int32 i = FirstFoundWeapon; i < NumWeapons; ++i) { Bag.Add(EWeapon(i)); }
+		for (int32 i = Bag.Num() - 1; i > 0; --i) { Bag.Swap(i, FMath::RandRange(0, i)); }
+		if (Bag.Num() > 1 && Bag.Last() == Last) { Bag.Swap(0, Bag.Num() - 1); }
+	}
+	Last = Bag.Pop();
+	return Last;
 }
 
 void ADawnRunWeaponPickup::BeginPlay()

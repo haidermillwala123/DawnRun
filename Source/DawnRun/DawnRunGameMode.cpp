@@ -35,6 +35,15 @@ namespace
 		}
 		return EHero(255);
 	}
+
+	// A random walkable point within 3 m of a pickup spot (same room: reachable from the spot), so loot does
+	// not land on the exact same point every run. Falls back to the spot when there is no navmesh yet.
+	FVector Scatter(UWorld* World, const FVector& Spot)
+	{
+		FNavLocation Out;
+		UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+		return Nav && Nav->GetRandomReachablePointInRadius(Spot, 300.f, Out) ? Out.Location : Spot;
+	}
 }
 
 ADawnRunGameMode::ADawnRunGameMode()
@@ -1141,7 +1150,7 @@ void ADawnRunGameMode::RefillPickups()
 		}
 		if (bTaken || FMath::FRand() > 0.6f) { continue; }
 
-		ADawnRunPickup::SpawnTyped(GetWorld(), FMath::FRand() < 0.6f ? EPickupType::Ammo : EPickupType::Medkit, Spot->GetActorLocation() + FVector(0, 0, 60));
+		ADawnRunPickup::SpawnTyped(GetWorld(), FMath::FRand() < 0.6f ? EPickupType::Ammo : EPickupType::Medkit, Scatter(GetWorld(), Spot->GetActorLocation()) + FVector(0, 0, 60));
 	}
 
 	// Keep a couple of guns somewhere on the map to find.
@@ -1173,8 +1182,9 @@ void ADawnRunGameMode::SpawnFoundWeapons(int32 Count)
 	for (int32 i = 0; i < Count && i < Free.Num() && CountWeaponPickups() < MaxWeaponPickups; ++i)
 	{
 		const EWeapon W = ADawnRunWeaponPickup::RandomFoundWeapon();
-		ADawnRunWeaponPickup::SpawnWeapon(GetWorld(), W, Free[i]->GetActorLocation() + FVector(0, 0, 60));
-		UE_LOG(LogDawnRun, Log, TEXT("Gun on the ground: %s at %s"), GetWeaponInfo(W).Name, *Free[i]->GetName());
+		const FVector At = Scatter(GetWorld(), Free[i]->GetActorLocation());
+		ADawnRunWeaponPickup::SpawnWeapon(GetWorld(), W, At + FVector(0, 0, 60));
+		UE_LOG(LogDawnRun, Log, TEXT("Gun on the ground: %s near %s at (%.0f, %.0f)"), GetWeaponInfo(W).Name, *Free[i]->GetName(), At.X, At.Y);
 	}
 }
 

@@ -354,6 +354,69 @@ def exterior():
          (90.0, 90.0, 90.0), "MI_Moon", folder="World")
 
 
+def barrier(tag, x, y, yaw=0.0):
+    """A 3 m concrete road barrier: waist-high cover you can shoot over."""
+    part(f"Barrier_{tag}", "Cube", (x, y, 0.45), (3.0, 0.6, 0.9), "MI_Concrete", yaw, solid=True, folder="Obstacles")
+    part(f"Barrier_{tag}_Cap", "Cube", (x, y, 0.98), (3.0, 0.3, 0.16), "MI_Concrete", yaw, folder="Obstacles")
+
+
+def obstacles():
+    """Things to fight around: half-corridor barricades inside, road barriers across the yard, street and lawns."""
+    random.seed(23)
+    # Corridor (6 m wide): each barricade closes half of it, alternating sides, so the route snakes.
+    for i, (x, y) in enumerate([(-26.5, 1.5), (5.0, -1.5), (21.5, 1.5)]):
+        barricade(f"Corr{i}", x, y, 3.0, 90.0)
+    # Yard approach and the street gate.
+    for i, (x, y, yaw) in enumerate([(-79.0, 9.0, 90.0), (-79.0, -9.0, 90.0), (-88.0, 14.0, 20.0), (-88.0, -26.0, -15.0)]):
+        barrier(f"Y{i}", x, y, yaw)
+    # Lawns between the hospital and the car park: staggered barriers to break the long sightlines.
+    for i, x in enumerate((-52.0, -34.0, -12.0, 8.0, 28.0)):
+        for sgn in (1, -1):
+            barrier(f"L{i}_{sgn}", x + (4.0 if sgn < 0 else 0.0), sgn * 28.5, random.uniform(-12, 12))
+    # East ground below the roof: a burnt car and barriers splitting the stair and lift approaches.
+    car("E0", 62.0, 0.0, 80.0, burnt=True)
+    barrier("E1", 50.0, 5.0, 0.0)
+    barrier("E2", 50.0, -5.0, 0.0)
+
+
+def terrain():
+    """Rolling ground outside the fenced yard: low earth mounds (half-sunk flattened spheres). Slopes stay
+    under 30 deg so players and zombies walk over them, and none sits on a spawn, marker, door or solid prop."""
+    random.seed(37)
+    keep = [(a.get_actor_location().x / 100.0, a.get_actor_location().y / 100.0)
+            for a in eas.get_all_level_actors() if isinstance(a, (unreal.DawnRunMarker, unreal.PlayerStart))]
+    zones = [(-119.0, -96.0, -44.0, 44.0),  # west of the street
+             (-118.0, 82.0, 26.5, 44.5),    # north lawns
+             (-118.0, 82.0, -44.5, -26.5)]  # south lawns
+    made, tries = 0, 0
+    while made < 34 and tries < 4000:
+        tries += 1
+        z = random.choice(zones)
+        r = random.uniform(4.0, 9.0)       # footprint radius at the top of the sphere, m
+        h = random.uniform(0.35, 0.14 * r)  # height, m: h/r <= 0.14 keeps the edge slope under ~27 deg
+        foot = r * 0.75                     # where the mound meets the ground
+        x, y = random.uniform(z[0] + foot, z[1] - foot), random.uniform(z[2] + foot, z[3] - foot)
+        if abs(y) < 26.0 + foot and x > -96.0 + foot:  # hospital, yard and east ground stay flat
+            continue
+        if -95.0 - foot < x < -81.0 + foot:  # the street
+            continue
+        if any(math.hypot(x - kx, y - ky) < foot + 3.0 for kx, ky in keep):
+            continue
+        if any(max(abs(x - cx) - hx, 0.0) ** 2 + max(abs(y - cy) - hy, 0.0) ** 2 < (foot + 1.5) ** 2
+               for _, cx, cy, hx, hy in SOLID):
+            continue
+        c = 3.0 * h  # vertical semi-axis; centre 2h under the ground so only the top cap shows
+        m = part(f"Mound_{made}", "Sphere", (x, y, h - c), (2 * r, 2 * r * random.uniform(0.8, 1.0), 2 * c), "MI_Ground",
+                 random.uniform(0, 180), folder="Terrain")
+        mc = m.static_mesh_component
+        mc.set_collision_profile_name("BlockAll")  # walkable and on the navmesh, but not cover (not in SOLID)
+        mc.set_editor_property("can_ever_affect_navigation", True)
+        mc.set_editor_property("cast_shadow", True)
+        keep.append((x, y))  # no two mounds on top of each other
+        made += 1
+    unreal.log(f"DAWNRUN_TERRAIN_OK {made} mounds")
+
+
 def check_clearance(min_gap=1.2):
     """Fail the build if a collidable prop sits on a marker or in a doorway."""
     keep = []
@@ -382,5 +445,7 @@ def check_clearance(min_gap=1.2):
 def dress():
     interior()
     exterior()
+    obstacles()
+    terrain()
     fixtures()
     check_clearance()

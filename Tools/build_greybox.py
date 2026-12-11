@@ -69,6 +69,20 @@ def box(label, loc, size, folder="Geo", pitch=0.0):
     return a
 
 
+def door(label, x, y, width, yaw):
+    """A swinging door (DawnRunDoor) filling a wall gap; its local Y runs along the wall."""
+    d = eas.spawn_actor_from_class(unreal.DawnRunDoor, unreal.Vector(x * 100, y * 100, 0), unreal.Rotator(0, 0, yaw))
+    d.set_editor_property("width", width * 100 - 10)  # 5 cm clear of each jamb
+    d.set_editor_property("height", min(H, 3.0) * 100 - 20)
+    try:
+        d.rerun_construction_scripts()  # set_editor_property usually reruns it already; this makes sure
+    except AttributeError:
+        pass
+    d.set_actor_label(label)
+    d.set_folder_path("Doors")
+    return d
+
+
 def wall_x(label, y, x1, x2, gaps=(), gap=3.0):
     """Wall along x at y from x1 to x2, with door gaps centred on each x in gaps."""
     cuts = sorted(gaps)
@@ -80,6 +94,7 @@ def wall_x(label, y, x1, x2, gaps=(), gap=3.0):
             box(f"{label}_{n}", ((start + end) / 2, y, H / 2), (end - start, T, H))
             n += 1
         if g is not None:
+            door(f"Door_{label}_{g}", g, y, gap, 90.0)
             start = g + gap / 2
 
 
@@ -93,6 +108,7 @@ def wall_y(label, x, y1, y2, gaps=(), gap=3.0):
             box(f"{label}_{n}", (x, (start + end) / 2, H / 2), (T, end - start, H))
             n += 1
         if g is not None:
+            door(f"Door_{label}_{g}", x, g, gap, 0.0)
             start = g + gap / 2
 
 

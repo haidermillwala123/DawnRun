@@ -406,7 +406,6 @@ void ADawnRunHUD::DrawHUD()
 	if (Me->HasCure())
 	{
 		const float PulseLeft = Me->GetCurePulseReadyTime() - SNow;
-		const FLinearColor Ice(0.5f, 0.95f, 1.f);
 		DrawRect(Dim, CX - 220.f, H - 110.f, 440.f, 64.f);
 		Text(TEXT("YOU CARRY THE CURE"), CX, H - 104.f, Ice, 1.1f, true);
 		Text(PulseLeft <= 0.f ? TEXT("G  CURE PULSE READY     T  PASS") : FString::Printf(TEXT("G  CURE PULSE  %ds     T  PASS"), FMath::CeilToInt(PulseLeft)),

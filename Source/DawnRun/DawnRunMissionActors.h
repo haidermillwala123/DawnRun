@@ -48,6 +48,46 @@ protected:
 	TObjectPtr<UStaticMeshComponent> Mesh;
 };
 
+// Hinged door in a wall gap (placed by build_greybox.py; local Y runs along the wall). Swings open away from
+// whoever comes near (players and zombies alike) and shuts once the doorway has been clear for a moment.
+// Every machine runs it from pawn positions, so it needs no replication. Leaves ignore pawns and never touch
+// the navmesh, so nothing gets stuck on a swinging leaf; a shut door still stops bullets and sight.
+UCLASS()
+class DAWNRUN_API ADawnRunDoor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ADawnRunDoor();
+	virtual void OnConstruction(const FTransform& Transform) override;
+	virtual void Tick(float DeltaSeconds) override;
+
+	// Gap width in cm; 3.5 m and wider gets a pair of leaves.
+	UPROPERTY(EditAnywhere, Category = "DawnRun")
+	float Width = 300.f;
+
+	UPROPERTY(EditAnywhere, Category = "DawnRun")
+	float Height = 280.f;
+
+protected:
+	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
+	TObjectPtr<USceneComponent> HingeA;
+
+	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
+	TObjectPtr<USceneComponent> HingeB;
+
+	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
+	TObjectPtr<UStaticMeshComponent> LeafA;
+
+	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
+	TObjectPtr<UStaticMeshComponent> LeafB;
+
+private:
+	float Open = 0.f;    // -1..1: signed swing (sign = side it swings to)
+	float Target = 0.f;
+	float ClearTime = 0.f;
+};
+
 // M5 P2 steam vent: cycles on and off; burns players standing on it while on.
 UCLASS()
 class DAWNRUN_API ADawnRunVent : public AActor

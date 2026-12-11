@@ -37,9 +37,9 @@ for path in files:
     lib.save_loaded_asset(wave)
 
 # One attenuation for everything placed in the world: full volume to 4 m, silent past 45 m.
-if lib.does_asset_exist(f"{DST}/SA_World"):
-    lib.delete_asset(f"{DST}/SA_World")
-att = tools.create_asset("SA_World", DST, unreal.SoundAttenuation, unreal.SoundAttenuationFactory())
+# Reuse the asset if present: deleting a referenced asset fails and create_asset then returns None.
+att = unreal.load_asset(f"{DST}/SA_World") or tools.create_asset("SA_World", DST, unreal.SoundAttenuation, unreal.SoundAttenuationFactory())
+assert att, "SA_World create failed"
 settings = att.get_editor_property("attenuation")
 settings.set_editor_property("attenuation_shape_extents", unreal.Vector(400.0, 0.0, 0.0))
 settings.set_editor_property("falloff_distance", 4100.0)

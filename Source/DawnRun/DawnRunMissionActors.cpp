@@ -4,6 +4,7 @@
 #include "DawnRunGameMode.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/DamageEvents.h"
+#include "GameFramework/Pawn.h"
 #include "EngineUtils.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
@@ -84,6 +85,76 @@ ADawnRunBlocker::ADawnRunBlocker()
 	// 2 m deep, 6 m wide, 4 m tall: fills a corridor door.
 	Mesh->SetRelativeScale3D(FVector(2.f, 6.f, 4.f));
 	Mesh->SetRelativeLocation(FVector(0, 0, 200.f));
+}
+
+// ---------- Door ----------
+
+ADawnRunDoor::ADawnRunDoor()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	HingeA = CreateDefaultSubobject<USceneComponent>(TEXT("HingeA"));
+	HingeB = CreateDefaultSubobject<USceneComponent>(TEXT("HingeB"));
+	HingeA->SetupAttachment(RootComponent);
+	HingeB->SetupAttachment(RootComponent);
+	LeafA = MakeMesh(this, TEXT("LeafA"), TEXT("/Engine/BasicShapes/Cube.Cube"));
+	LeafB = MakeMesh(this, TEXT("LeafB"), TEXT("/Engine/BasicShapes/Cube.Cube"));
+	LeafA->SetupAttachment(HingeA);
+	LeafB->SetupAttachment(HingeB);
+	for (UStaticMeshComponent* L : { LeafA.Get(), LeafB.Get() })
+	{
+		L->SetMobility(EComponentMobility::Movable);
+		L->SetCanEverAffectNavigation(false);
+		L->SetCollisionProfileName(TEXT("BlockAll"));
+		L->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		L->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	}
+}
+
+void ADawnRunDoor::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	const bool bPair = Width >= 350.f;
+	const float LeafW = (bPair ? Width * 0.5f : Width) - 6.f;  // a finger gap at the hinge and the middle
+	// Hinge A at the -Y jamb, its leaf reaching +Y; hinge B at the +Y jamb reaching -Y (pairs only).
+	HingeA->SetRelativeLocation(FVector(0, -Width * 0.5f, 0));
+	HingeB->SetRelativeLocation(FVector(0, Width * 0.5f, 0));
+	LeafA->SetRelativeScale3D(FVector(0.06f, LeafW / 100.f, Height / 100.f));
+	LeafB->SetRelativeScale3D(FVector(0.06f, LeafW / 100.f, Height / 100.f));
+	LeafA->SetRelativeLocation(FVector(0, LeafW * 0.5f + 3.f, Height * 0.5f));
+	LeafB->SetRelativeLocation(FVector(0, -LeafW * 0.5f - 3.f, Height * 0.5f));
+	LeafB->SetVisibility(bPair);
+	LeafB->SetCollisionEnabled(bPair ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+	if (UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, bPair ? TEXT("/Game/Materials/MI_Metal.MI_Metal") : TEXT("/Game/Materials/MI_Wood.MI_Wood")))
+	{
+		LeafA->SetMaterial(0, M);
+		LeafB->SetMaterial(0, M);
+	}
+}
+
+void ADawnRunDoor::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	constexpr float Reach = 260.f;
+	const FTransform Xf = GetActorTransform();
+	float NearX = 0.f;  // local X of the nearest pawn in reach
+	float NearD = Reach;
+	for (TActorIterator<APawn> It(GetWorld()); It; ++It)
+	{
+		const FVector L = Xf.InverseTransformPosition(It->GetActorLocation());
+		if (FMath::Abs(L.Y) > Width * 0.5f + 60.f || FMath::Abs(L.Z) > 300.f) { continue; }
+		const float D = FMath::Abs(L.X);
+		if (D < NearD) { NearD = D; NearX = L.X; }
+	}
+	const bool bSomeone = NearD < Reach;
+	ClearTime = bSomeone ? 0.f : ClearTime + DeltaSeconds;
+	// Pick the swing side only from shut, so a leaf never flips through someone mid-swing. Positive yaw on
+	// hinge A swings its leaf to -X, so open away from a pawn on the +X side with a positive swing.
+	if (bSomeone) { Target = FMath::Abs(Open) < 0.05f ? (NearX >= 0.f ? 1.f : -1.f) : FMath::Sign(Open); }
+	else if (ClearTime > 1.5f) { Target = 0.f; }
+	Open = FMath::FInterpConstantTo(Open, Target, DeltaSeconds, 2.5f);
+	HingeA->SetRelativeRotation(FRotator(0, Open * 95.f, 0));
+	HingeB->SetRelativeRotation(FRotator(0, -Open * 95.f, 0));
 }
 
 // ---------- Vent ----------
