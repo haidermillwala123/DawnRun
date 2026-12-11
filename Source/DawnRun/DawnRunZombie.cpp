@@ -9,6 +9,9 @@
 #include "DawnRunGameMode.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimSequenceBase.h"
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -58,6 +61,30 @@ namespace
 	constexpr float BruteFrontScale = 0.4f;
 	constexpr float BruteBackScale = 3.f;
 	constexpr float BruteWindup = 0.6f;
+
+	// The Fab zombie (UE5 mannequin skeleton) and the animation packs made compatible with it by
+	// Tools/setup_zombie_anims.py. Each slot lists clips to pick from at random, so a crowd does not move in step.
+	#define ZAP(N) TEXT("/Game/ZombieAnimationPack/Animations/Mannequin_UE5/" N "." N)
+	#define INF(D, N) TEXT("/Game/InfectedNPCSampler/Animations/" D "/" N "." N)
+	const TCHAR* ZombieBody = TEXT("/Game/ZombieMale_AAB/Meshes/SKM_ZombieM_Male_WholeBody.SKM_ZombieM_Male_WholeBody");
+	const TCHAR* ZombieShirt = TEXT("/Game/ZombieMale_AAB/Meshes/Clothes/SKM_ZombieM_Male_Shirt_Open.SKM_ZombieM_Male_Shirt_Open");
+	const TCHAR* ZombieTrousers = TEXT("/Game/ZombieMale_AAB/Meshes/Clothes/SKM_ZombieM_Male_Trousers.SKM_ZombieM_Male_Trousers");
+	const TArray<const TCHAR*> AnimIdle = { ZAP("anim_Idle_A"), ZAP("anim_Idle_B"), INF("RootMotion", "A_Infected_Idle_Sway"), INF("RootMotion", "A_Infected_Idle_Sniff") };
+	const TArray<const TCHAR*> AnimWalk = { ZAP("anim_Walk_A"), ZAP("anim_Walk_B"), ZAP("anim_Walk_C"), INF("InPlace", "A_Infected_Walk_Shamble_InPlace") };
+	const TArray<const TCHAR*> AnimRun = { ZAP("anim_Run_A") };
+	const TArray<const TCHAR*> AnimAttack = { ZAP("anim_Attack_A"), ZAP("anim_Attack_B"), ZAP("anim_Attack_C"), ZAP("anim_Attack_D"), INF("RootMotion", "A_Infected_Attack_Swipe_R") };
+	const TArray<const TCHAR*> AnimScream = { INF("RootMotion", "A_Infected_Scream") };
+	constexpr float WalkClipSpeed = 110.f; // cm/s the walk clips cover at play rate 1
+	#undef ZAP
+	#undef INF
+	template <class T> T* LoadOpt(const TCHAR* Path) { return Path ? LoadObject<T>(nullptr, Path, nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr; }
+	UAnimSequenceBase* PickAnim(const TArray<const TCHAR*>& Paths)
+	{
+		UAnimSequenceBase* Anim = Paths.Num() ? LoadOpt<UAnimSequenceBase>(Paths[FMath::RandHelper(Paths.Num())]) : nullptr;
+		// Root-motion clips walk the body away from the capsule (and from the hit box); pin them in place.
+		if (UAnimSequence* Seq = Cast<UAnimSequence>(Anim)) { Seq->bForceRootLock = true; }
+		return Anim;
+	}
 	constexpr float BruteChargeTime = 1.2f;
 	// Footsteps are only played within this distance of the local player.
 	constexpr float StepHearRange = 2800.f;
@@ -116,12 +143,20 @@ ADawnRunZombie::ADawnRunZombie()
 
 	Puppet = CreateDefaultSubobject<UDawnRunPuppet>(TEXT("Puppet"));
 	Puppet->SetupAttachment(GetCapsuleComponent());
+
+	// Hits use the capsule (and the body's physics bodies once skinned); the body never blocks movement.
+	GetMesh()->SetRelativeLocationAndRotation(FVector(0.f, 0.f, -90.f), FRotator(0.f, -90.f, 0.f));
+	GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	GetMesh()->SetCanEverAffectNavigation(false);
+	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+	GetMesh()->bEnableUpdateRateOptimizations = true;
 }
 
 void ADawnRunZombie::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ADawnRunZombie, Type);
+	DOREPLIFETIME(ADawnRunZombie, BodyVariant);
 	DOREPLIFETIME(ADawnRunZombie, MarkedUntil);
 }
 
@@ -144,6 +179,9 @@ void ADawnRunZombie::BeginPlay()
 void ADawnRunZombie::InitType(EZombieType InType)
 {
 	Type = InType;
+	// shortcut: the nurse body (ZombieFemale) stays off: its cloth hit a UE 5.8 GPU-skin assert and crashed the
+	// game in the aaa-pass build. Add it as a second body once the cloth is stripped or the engine is patched.
+	BodyVariant = uint8(FMath::RandRange(0, 3));
 	const FZombieStats S = StatsFor(Type);
 	Health = S.Health;
 	MaxHealth = S.Health;
@@ -166,7 +204,12 @@ void ADawnRunZombie::ApplyLook()
 	SetActorScale3D(FVector(S.Scale));
 
 	// Animated body: rotting skin with a per-zombie variation, torn clothes in the type's colour.
-	if (GetNetMode() != NM_DedicatedServer)
+	if (GetNetMode() != NM_DedicatedServer && ApplySkeletalBody())
+	{
+		BodyMesh->SetVisibility(false);
+		HeadMesh->SetVisibility(false);
+	}
+	else if (GetNetMode() != NM_DedicatedServer)
 	{
 		using EStyle = UDawnRunPuppet::EStyle;
 		const EStyle Style = Type == EZombieType::Runner ? EStyle::Runner
@@ -187,6 +230,75 @@ void ADawnRunZombie::ApplyLook()
 	}
 }
 
+bool ADawnRunZombie::ApplySkeletalBody()
+{
+	if (bSkeletal) { return true; }
+	USkeletalMesh* Body = LoadOpt<USkeletalMesh>(ZombieBody);
+	if (!Body)
+	{
+		static bool bWarned = false;
+		if (!bWarned) { bWarned = true; UE_LOG(LogTemp, Warning, TEXT("DawnRun: zombie body %s missing, using the puppet"), ZombieBody); }
+		return false;
+	}
+	USkeletalMeshComponent* M = GetMesh();
+	M->SetSkeletalMesh(Body);
+	M->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	AnimLoops[0] = PickAnim(AnimIdle);
+	AnimLoops[1] = PickAnim(AnimWalk);
+	AnimLoops[2] = PickAnim(AnimRun);
+	PlayingLoop = nullptr;
+	// Shots hit the body you see (physics-asset bodies, so a head bone means a headshot), not just the capsule.
+	M->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	M->SetCollisionResponseToAllChannels(ECR_Ignore);
+	M->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+	// Torn clothes ride the body's pose; brutes and the boss always wear both so they read as bigger.
+	const bool bBig = Type == EZombieType::Brute || Type == EZombieType::Boss;
+	const TCHAR* Wear[] = { (bBig || (BodyVariant & 1)) ? ZombieShirt : nullptr, (bBig || (BodyVariant & 2)) ? ZombieTrousers : nullptr };
+	for (const TCHAR* Path : Wear)
+	{
+		USkeletalMesh* Cloth = LoadOpt<USkeletalMesh>(Path);
+		if (!Cloth) { continue; }
+		USkeletalMeshComponent* C = NewObject<USkeletalMeshComponent>(this);
+		C->SetupAttachment(M);
+		C->SetSkeletalMesh(Cloth);
+		C->SetLeaderPoseComponent(M);
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCanEverAffectNavigation(false);
+		C->RegisterComponent();
+		Clothes.Add(C);
+	}
+	bSkeletal = true;
+	return true;
+}
+
+void ADawnRunZombie::TickBodyAnim()
+{
+	if (!bSkeletal || GetWorld()->GetTimeSeconds() < AttackAnimUntil) { return; }
+	const float Speed = GetVelocity().Size2D() / GetActorScale3D().X;
+	const int32 Want = Speed < 20.f ? 0 : (Speed < 300.f || !AnimLoops[2] ? 1 : 2);
+	UAnimSequenceBase* Anim = AnimLoops[Want] ? AnimLoops[Want].Get() : AnimLoops[0].Get();
+	if (!Anim) { return; }
+	if (Anim != PlayingLoop)
+	{
+		GetMesh()->PlayAnimation(Anim, true);
+		// Start each zombie at a random point in the clip so a crowd does not march in step.
+		GetMesh()->SetPosition(FMath::FRand() * Anim->GetPlayLength(), false);
+		PlayingLoop = Anim;
+	}
+	// Match the feet to ground speed so walkers do not skate.
+	GetMesh()->SetPlayRate(Want == 1 ? FMath::Clamp(Speed / WalkClipSpeed, 0.6f, 2.2f) : (Want == 2 ? FMath::Clamp(Speed / 500.f, 0.7f, 1.5f) : 1.f));
+}
+
+void ADawnRunZombie::PlayOneShot(UAnimSequenceBase* Anim, float Rate, float MaxSeconds)
+{
+	if (!Anim || bDead) { return; }
+	GetMesh()->PlayAnimation(Anim, false);
+	GetMesh()->SetPlayRate(Rate);
+	// Long clips are cut short so the zombie goes back to chasing.
+	AttackAnimUntil = GetWorld()->GetTimeSeconds() + FMath::Min(Anim->GetPlayLength() / Rate, MaxSeconds);
+	PlayingLoop = nullptr;
+}
+
 void ADawnRunZombie::Moan()
 {
 	if (bDead) { GetWorldTimerManager().ClearTimer(MoanTimer); return; }
@@ -198,6 +310,7 @@ void ADawnRunZombie::Moan()
 void ADawnRunZombie::MulticastScream_Implementation()
 {
 	DawnRunFX::Sound(GetWorld(), TEXT("S_Scream"), GetActorLocation(), 1.f, 1.35f);
+	if (bSkeletal) { PlayOneShot(PickAnim(AnimScream), 1.2f, 2.5f); }
 }
 
 ADawnRunCharacter* ADawnRunZombie::PickTarget() const
@@ -371,7 +484,8 @@ float ADawnRunZombie::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 	{
 		const FPointDamageEvent& Point = static_cast<const FPointDamageEvent&>(DamageEvent);
 		const float HeadZ = GetActorLocation().Z + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 30.f * GetActorScale3D().Z;
-		bHeadshot = Point.HitInfo.ImpactPoint.Z >= HeadZ;
+		const FString Bone = Point.HitInfo.BoneName.ToString();
+		bHeadshot = Point.HitInfo.BoneName.IsNone() ? Point.HitInfo.ImpactPoint.Z >= HeadZ : (Bone.Contains(TEXT("head")) || Bone.Contains(TEXT("neck")));
 		HitDir = Point.ShotDirection;
 		// The shot travels the way the zombie faces = it hit the back.
 		bBack = FVector::DotProduct(FVector(Point.ShotDirection).GetSafeNormal2D(), GetActorForwardVector().GetSafeNormal2D()) > 0.4f;
@@ -437,17 +551,32 @@ void ADawnRunZombie::Finish(AController* Killer, const FVector& Direction)
 
 void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDirection, bool bHeadshot)
 {
-	// shortcut: physics-tumbling stand-in pieces as the ragdoll; real skeletal ragdolls (cap 6-8) arrive with the Mixamo zombies
+	bDead = true; // clients too: stops moans, anim ticks and scan marks on corpses
 	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	for (UStaticMeshComponent* Part : ArmorParts) { if (Part) { Part->SetVisibility(false); } }
 	if (BackSpot) { BackSpot->SetVisibility(false); }
 	DawnRunFX::BloodPool(GetWorld(), GetActorLocation(), GetActorScale3D().X);
-	const bool bPuppet = Puppet && Puppet->IsBuilt();
+	if (bSkeletal)
+	{
+		// Skeletal ragdoll; the corpse must not stop shots meant for the zombie behind it.
+		USkeletalMeshComponent* M = GetMesh();
+		M->SetCollisionProfileName(TEXT("Ragdoll"));
+		M->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		M->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+		M->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		M->SetAllBodiesSimulatePhysics(true);
+		M->WakeAllRigidBodies();
+		M->AddImpulse(FVector(HitDirection) * 250.f + FVector(0, 0, 60.f), NAME_None, true);
+		// Headshot gore: the head is gone.
+		if (bHeadshot) { M->HideBoneByName(TEXT("head"), PBO_None); }
+		else { M->AddImpulse(FVector(HitDirection) * 120.f, TEXT("spine_03"), true); }
+	}
+	const bool bPuppet = !bSkeletal && Puppet && Puppet->IsBuilt();
 	if (bPuppet) { Puppet->Ragdoll(FVector(HitDirection), bHeadshot); }
 	if (bHeadshot) { DawnRunFX::Blood(GetWorld(), GetActorLocation() + FVector(0, 0, 70.f) * GetActorScale3D().Z, FVector(HitDirection), 2.f); }
 	for (UStaticMeshComponent* Piece : { BodyMesh.Get(), HeadMesh.Get() })
 	{
-		if (bPuppet) { break; }   // the puppet's parts fall instead
+		if (bPuppet || bSkeletal) { break; }   // the puppet's parts or the ragdoll fall instead
 		Piece->SetCollisionProfileName(TEXT("PhysicsActor"));
 		Piece->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		// Shots trace Visibility. The PhysicsActor profile blocks it, so for 6 s every corpse soaked up
@@ -459,7 +588,7 @@ void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDi
 	if (Type == EZombieType::Brute || Type == EZombieType::Boss) { DawnRunFX::Sound(GetWorld(), TEXT("S_Brute_Roar"), GetActorLocation(), 1.f, 0.6f); }
 	else { DawnRunFX::Sound(GetWorld(), TEXT("S_Zombie_Death"), GetActorLocation(), 0.9f, Type == EZombieType::Runner ? 1.15f : 1.f, 4); }
 	const FVector Dir = FVector(HitDirection);
-	if (bPuppet) { return; }
+	if (bPuppet || bSkeletal) { return; }
 	BodyMesh->AddImpulse(Dir * 300.f + FVector(0, 0, 80.f), NAME_None, true);
 	// Limb pop: a headshot sends the head flying.
 	HeadMesh->AddImpulse(Dir * (bHeadshot ? 900.f : 200.f) + FVector(0, 0, bHeadshot ? 500.f : 100.f), NAME_None, true);
@@ -520,6 +649,7 @@ void ADawnRunZombie::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (GetNetMode() == NM_DedicatedServer || bDead) { return; }
 	TickFootsteps(DeltaSeconds);
+	TickBodyAnim();
 
 	if (BackSpotMID)
 	{
@@ -579,6 +709,11 @@ void ADawnRunZombie::MulticastAttack_Implementation()
 	case EZombieType::Boss:    DawnRunFX::Sound(GetWorld(), TEXT("S_Brute_Attack"), GetActorLocation(), 1.f, Type == EZombieType::Boss ? 0.7f : 1.f); break;
 	case EZombieType::Grabber: DawnRunFX::Sound(GetWorld(), TEXT("S_Grabber_Pin"), GetActorLocation(), 1.f, 1.1f); break;
 	default:                   DawnRunFX::Sound(GetWorld(), TEXT("S_Zombie_Attack"), GetActorLocation(), 0.9f, 1.f, 4); break;
+	}
+	if (bSkeletal)
+	{
+		PlayOneShot(PickAnim(AnimAttack), 1.6f, 1.2f);
+		return;
 	}
 	if (Puppet) { Puppet->Attack(); }
 	// Lunge the head forward so a hit reads even without animation.

@@ -39,7 +39,7 @@ T = 0.3  # wall thickness
 
 # Surface materials from Tools/build_materials.py, chosen by label prefix (first match wins).
 SURFACE_BY_PREFIX = [
-    ("Floor", "Floor"), ("Ceiling", "Concrete"), ("Wall", "Wall"), ("Corr", "Wall"), ("Room", "Wall"),
+    ("Floor", "Floor"), ("Ceiling", "Concrete"), ("Wall", "Wall"), ("Corr", "Wall"), ("Room", "Wall"), ("Div", "Wall"),
     ("Yard", "Asphalt"), ("GroundEast", "Asphalt"), ("Fence", "Fence"), ("Wreck", "Metal"), ("YardCrate", "Metal"),
     ("Cover", "Metal"), ("RoofVent", "Metal"), ("LiftCage", "Fence"), ("LiftBridge", "Metal"),
     ("StairRamp", "Concrete"), ("RoofDeck", "Roof"), ("Parapet", "Concrete"), ("Helipad", "Concrete"),
@@ -137,11 +137,19 @@ box("Fence_N", ((CAMPUS[0] + CAMPUS[1]) / 2, CAMPUS[3], FENCE / 2), (CAMPUS[1] -
 box("Fence_S", ((CAMPUS[0] + CAMPUS[1]) / 2, CAMPUS[2], FENCE / 2), (CAMPUS[1] - CAMPUS[0], T, FENCE))
 box("Fence_W", (CAMPUS[0], 0, FENCE / 2), (T, CAMPUS[3] - CAMPUS[2], FENCE))
 box("Fence_E", (CAMPUS[1], 0, FENCE / 2), (T, CAMPUS[3] - CAMPUS[2], FENCE))
-box("Wreck_Body", (-62, 0, 1.1), (8, 3, 2.2), "Cover")
-box("Wreck_Tail", (-67.5, 0.8, 1.6), (4, 1, 1.2), "Cover")
-box("Wreck_Rotor", (-61, 2.5, 0.2), (7, 0.3, 0.2), "Cover")
+# Cover boxes keep their collision and navmesh cut but are hidden; real meshes stand in their place.
+def hidden_box(label, loc, size):
+    box(label, loc, size, "Cover").static_mesh_component.set_editor_property("visible", False)
+
+
+hidden_box("Wreck_Body", (-62, 0, 1.1), (8, 3, 2.2))
+hidden_box("Wreck_Tail", (-67.5, 0.8, 1.0), (4, 1.6, 2.0))
+# Mesh kept inside its collision box, or the camera can clip into the hull (black triangles).
+map_dressing.real("WreckHull", map_dressing.CARS[-1], -62.0, 0.0, (7.8, 2.9), yaw=0.0, folder="Cover")
+map_dressing.real("WreckTail", map_dressing.CARS[4], -67.5, 0.8, (4.0, 1.6), yaw=0.0, folder="Cover")
 for i, (x, y) in enumerate([(-54, 8), (-54, -8), (-68, 10), (-68, -10), (-47, 3)]):
-    box(f"YardCrate_{i}", (x, y, 0.6), (1.5, 1.5, 1.2), "Cover")
+    hidden_box(f"YardCrate_{i}", (x, y, 0.6), (1.5, 1.5, 1.2))
+    map_dressing.crate(f"Yard{i}", x, y, s=1.5, yaw=i * 23.0, solid=False)
 
 # ---------- M4: east annex ----------
 box("GroundEast", (61, 0, -0.1), (42, 50, 0.2))
@@ -182,12 +190,13 @@ for x in (-20, 0, 20):
 sky = eas.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0, 0, 500))
 sky.set_actor_label("SkyLight")
 sky.light_component.set_mobility(unreal.ComponentMobility.MOVABLE)
-sky.light_component.set_intensity(0.18)
+sky.light_component.set_intensity(0.55)  # moonlit ambient: dark, never pitch black
 sky.light_component.set_light_color(unreal.LinearColor(0.35, 0.45, 0.7, 1))
 moon = eas.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 1000), unreal.Rotator(pitch=-35.0, yaw=40.0, roll=0.0))
 moon.set_actor_label("Moon")
 moon.light_component.set_mobility(unreal.ComponentMobility.MOVABLE)
-moon.light_component.set_intensity(0.7)
+moon.light_component.set_intensity(1.2)
+moon.light_component.set_editor_property("atmosphere_sun_light", True)  # lights the night sky gradient
 moon.light_component.set_light_color(unreal.LinearColor(0.55, 0.65, 1.0, 1))
 moon.light_component.set_cast_shadows(True)  # moon shadows outside: cars, trees and fences read as shapes
 moon.light_component.set_editor_property("dynamic_shadow_distance_movable_light", 9000.0)
@@ -212,35 +221,46 @@ WARM, COOL, RED = (1.0, 0.78, 0.55), (0.65, 0.8, 1.0), (1.0, 0.08, 0.04)
 for i, x in enumerate(ROOM_X):
     for y in (14, -14):
         # Every room has its ceiling light; only half cast shadows (the M4 budget).
-        point(f"Light_{x}_{y}", (x, y, 3.6), 700, 1800, WARM, shadows=(i + (y > 0)) % 2 == 0)
+        point(f"Light_{x}_{y}", (x, y, 3.6), 950, 2000, WARM, shadows=(i + (y > 0)) % 2 == 0)
 # Corridor: dim cool strips.
 for i, x in enumerate((-35, -20, -5, 5, 20, 35)):
-    point(f"CorrLight_{i}", (x, 0, 3.6), 260 if i % 2 else 130, 1100, COOL)
+    point(f"CorrLight_{i}", (x, 0, 3.6), 520 if i % 2 else 300, 1300, COOL)
 # Red emergency lights over every exit and the lab doors.
 for i, loc in enumerate([(-39, 0, 3.4), (39, 15, 3.4), (39, -15, 3.4), (10, 3.2, 3.4), (10, -3.2, 3.4), (44, 15, 6.5), (57.5, 0, 7.5)]):
     point(f"Emergency_{i}", loc, 160, 700, RED)
 # Outside: sodium flood lights over the yard and the roof.
 for i, (x, y, z) in enumerate([(-62, 6, 6), (-50, -6, 6), (44, 15, 8), (48, -15, 6), (64, 10, 10), (74, -6, 10)]):
-    point(f"OutLight_{i}", (x, y, z), 500, 1700, (1.0, 0.72, 0.4))
+    point(f"OutLight_{i}", (x, y, z), 1100, 2400, (1.0, 0.72, 0.4))
 
 fog = eas.spawn_actor_from_class(unreal.ExponentialHeightFog, unreal.Vector(0, 0, 0))
 fog.set_actor_label("Fog")
 fc = fog.component
-fc.set_fog_density(0.03)
+fc.set_fog_density(0.022)
 fc.set_fog_height_falloff(0.25)
-fc.set_fog_inscattering_color(unreal.LinearColor(0.03, 0.04, 0.065, 1))
+fc.set_fog_inscattering_color(unreal.LinearColor(0.035, 0.045, 0.08, 1))  # moonlit haze: buildings read as silhouettes
 fc.set_editor_property("enable_volumetric_fog", True)  # moon shafts and lamp halos
 fc.set_editor_property("volumetric_fog_extinction_scale", 1.5)
 fc.set_editor_property("volumetric_fog_distance", 6000.0)
 
-# Fixed exposure, set dark: lit pools read as lit and the rest as black. Grain and vignette for the horror look.
+# A night sky with a gradient instead of a black void.
+atmo = eas.spawn_actor_from_class(unreal.SkyAtmosphere, unreal.Vector(0, 0, 0))
+atmo.set_actor_label("SkyAtmosphere")
+# The moon drives the atmosphere like a sun would; scale the sky way down so it reads as night, not dusk.
+atmo.get_component_by_class(unreal.SkyAtmosphereComponent).set_editor_property("sky_luminance_factor", unreal.LinearColor(0.015, 0.02, 0.04, 1))
+
+# Gentle eye adaptation in a narrow band: dark rooms lift enough to read shapes, lit pools don't blow out.
+# Local exposure lifts crushed shadows without flattening the image. Grain and vignette kept light.
 pp = eas.spawn_actor_from_class(unreal.PostProcessVolume, unreal.Vector(0, 0, 200))
 pp.set_actor_label("PostProcess")
 pp.set_editor_property("unbound", True)
 s = pp.get_editor_property("settings")
-for prop, val in [("auto_exposure_min_brightness", 1.0), ("auto_exposure_max_brightness", 1.0), ("auto_exposure_bias", 0.6),
-                  ("vignette_intensity", 0.6), ("scene_fringe_intensity", 0.6), ("bloom_threshold", 0.8),
-                  ("film_grain_intensity", 0.35), ("bloom_intensity", 0.9), ("color_saturation", unreal.Vector4(0.85, 0.85, 0.9, 1.0))]:
+for prop, val in [("auto_exposure_min_brightness", 0.2), ("auto_exposure_max_brightness", 1.0), ("auto_exposure_bias", 0.5),
+                  ("auto_exposure_speed_up", 2.0), ("auto_exposure_speed_down", 1.5),
+                  ("local_exposure_shadow_contrast_scale", 0.6), ("local_exposure_highlight_contrast_scale", 0.85),
+                  ("vignette_intensity", 0.4), ("scene_fringe_intensity", 0.3), ("bloom_threshold", 0.8),
+                  ("film_grain_intensity", 0.15), ("bloom_intensity", 0.7), ("color_saturation", unreal.Vector4(0.9, 0.9, 0.95, 1.0)),
+                  ("color_contrast", unreal.Vector4(1.08, 1.08, 1.08, 1.0)), ("white_temp", 6200.0),
+                  ("ambient_occlusion_intensity", 0.6), ("ambient_occlusion_radius", 120.0)]:
     try:
         s.set_editor_property(f"override_{prop}", True)
         s.set_editor_property(prop, val)

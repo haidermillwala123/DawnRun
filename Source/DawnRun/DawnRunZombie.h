@@ -77,6 +77,23 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_Type)
 	EZombieType Type = EZombieType::Walker;
 
+	// Real body (ZombieMale_AAB, not in git; the puppet shows if the pack is missing). Bit 0 = open shirt,
+	// bit 1 = torn trousers. Picked by the server so every client dresses the zombie the same way.
+	UPROPERTY(ReplicatedUsing = OnRep_Type)
+	uint8 BodyVariant = 0;
+	// Client-side animation: loops idle/walk/run by speed, plays attack/scream once (single node, no AnimBP).
+	bool bSkeletal = false;
+	// UPROPERTY keeps the loaded clips alive; a raw pointer let GC free them mid-run (crash in PlayAnimation).
+	UPROPERTY(Transient)
+	TObjectPtr<class UAnimSequenceBase> AnimLoops[3];
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class USkeletalMeshComponent>> Clothes;
+	class UAnimSequenceBase* PlayingLoop = nullptr;
+	float AttackAnimUntil = 0.f;
+	bool ApplySkeletalBody();
+	void TickBodyAnim();
+	void PlayOneShot(class UAnimSequenceBase* Anim, float Rate, float MaxSeconds);
+
 	UFUNCTION()
 	void OnRep_Type();
 

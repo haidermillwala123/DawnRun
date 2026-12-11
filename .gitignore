@@ -16,3 +16,25 @@ Build/
 # Raw third-party downloads (Mixamo files may not be redistributed)
 ArtSource/
 __pycache__/
+
+# Fab marketplace packs: too big for git and licensed per user. Install them from Fab into Content/.
+Content/Deko_MatrixDemo/
+Content/Fab/
+Content/FreeAnimationLibrary/
+Content/Horror_Hospital/
+Content/InfectedNPCSampler/
+Content/M1911/
+Content/Post-Apocalyptic_Props/
+Content/QuantumCharacter/
+Content/RustyCarsFree/
+Content/Scene_Trash/
+Content/SoulCity/
+Content/ZombieAnimationPack/
+Content/ZombieFemale/
+Content/ZombieMale_AAB/
+Content/assault_rifle_bull/
+Content/__ExternalActors__/
+Content/__ExternalObjects__/
+Content/Collections/
+Content/Developers/
+.codex/

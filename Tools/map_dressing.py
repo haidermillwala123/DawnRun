@@ -50,22 +50,55 @@ def rot(cx, cy, yaw, dx, dy):
     return cx + dx * math.cos(r) - dy * math.sin(r), cy + dx * math.sin(r) + dy * math.cos(r)
 
 
+# Real Fab meshes (Horror_Hospital, RustyCarsFree, Post-Apocalyptic_Props). Sizes: Tools/measure_meshes.py.
+HH = "/Game/Horror_Hospital/Meshes/"
+RC = "/Game/RustyCarsFree/Geometries/"
+PA = "/Game/Post-Apocalyptic_Props/Geometries/"
+TREES = ["/Game/SoulCity/Environment/Meshes/Foliage/SM_Aspen_Tree_01", "/Game/SoulCity/Environment/Meshes/Foliage/SM_tree2"]
+CARS = [RC + f"SM_ivy_{i:02d}" for i in (5, 6, 7, 8, 9)] + [RC + "SM_asset_04"]
+_meshes = {}
+
+
+def real(label, path, x, y, fit, yaw=0.0, solid=False, folder="Props", z=0.0):
+    """A real mesh standing on z, centred on (x, y), scaled uniformly to fit the footprint fit=(along yaw, across).
+    The mesh's long side is turned to match fit's long side, so a prop built along x and a mesh modelled along y agree."""
+    if path not in _meshes:
+        _meshes[path] = unreal.load_asset(path)
+        assert _meshes[path], f"missing mesh {path}"
+    m = _meshes[path]
+    b = m.get_bounding_box()
+    sx, sy = (b.max.x - b.min.x) / 100, (b.max.y - b.min.y) / 100
+    ox, oy = (b.max.x + b.min.x) / 200, (b.max.y + b.min.y) / 200
+    turn = (sx >= sy) != (fit[0] >= fit[1])
+    myaw = yaw + (90.0 if turn else 0.0)
+    ax, ay = (sy, sx) if turn else (sx, sy)  # mesh footprint in the prop's frame
+    s = min(fit[0] / ax, fit[1] / ay)
+    dx, dy = rot(0, 0, myaw, ox * s, oy * s)
+    a = eas.spawn_actor_from_class(unreal.StaticMeshActor, unreal.Vector((x - dx) * 100, (y - dy) * 100, z * 100 - b.min.z * s),
+                                   unreal.Rotator(pitch=0.0, yaw=myaw, roll=0.0))
+    c = a.static_mesh_component
+    c.set_static_mesh(m)
+    a.set_actor_scale3d(unreal.Vector(s, s, s))
+    if solid:
+        c.set_collision_profile_name("BlockAll")
+        rad = math.radians(yaw)
+        w, d = ax * s, ay * s
+        SOLID.append((label, x, y, abs(math.cos(rad)) * w / 2 + abs(math.sin(rad)) * d / 2,
+                      abs(math.sin(rad)) * w / 2 + abs(math.cos(rad)) * d / 2))
+    else:
+        c.set_collision_profile_name("NoCollision")
+        c.set_editor_property("can_ever_affect_navigation", False)
+    a.set_actor_label(label)
+    a.set_folder_path(folder)
+    return a
+
+
 # ---------------- furniture ----------------
 def bed(tag, x, y, yaw=90.0):
     """Hospital bed, long axis along yaw (default north-south)."""
-    part(f"Bed_{tag}_Frame", "Cube", (x, y, 0.5), (2.1, 1.0, 0.12), "MI_Chrome", yaw, solid=True)
-    part(f"Bed_{tag}_Mattress", "Cube", (x, y, 0.65), (2.0, 0.92, 0.18), "MI_Sheet", yaw)
-    hx, hy = rot(x, y, yaw, -1.02, 0)
-    part(f"Bed_{tag}_Head", "Cube", (hx, hy, 0.85), (0.06, 1.0, 0.7), "MI_Chrome", yaw)
-    for i, (dx, dy) in enumerate([(-0.95, -0.42), (-0.95, 0.42), (0.95, -0.42), (0.95, 0.42)]):
-        lx, ly = rot(x, y, yaw, dx, dy)
-        part(f"Bed_{tag}_Leg{i}", "Cylinder", (lx, ly, 0.22), (0.05, 0.05, 0.44), "MI_Chrome", yaw)
-    if random.random() < 0.6:  # a body-shaped lump under a sheet
-        bx, by = rot(x, y, yaw, 0.1, 0.05)
-        part(f"Bed_{tag}_Body", "Cube", (bx, by, 0.84), (1.5, 0.5, 0.22), "MI_Sheet", yaw + random.uniform(-6, 6))
-    ix, iy = rot(x, y, yaw, -0.8, 0.75)
-    part(f"Bed_{tag}_IV", "Cylinder", (ix, iy, 0.95), (0.04, 0.04, 1.9), "MI_Chrome")
-    part(f"Bed_{tag}_IVBag", "Cube", (ix, iy, 1.75), (0.12, 0.05, 0.2), "MI_Sheet")
+    real(f"Bed_{tag}", HH + f"SM_Bed_01_v{random.randint(1, 10):02d}", x, y, (2.3, 1.1), yaw + random.uniform(-4, 4), solid=True)
+    ix, iy = rot(x, y, yaw, -0.9, 0.85)
+    real(f"Bed_{tag}_IV", HH + "SM_IVStand_01_v01", ix, iy, (0.6, 0.6), random.uniform(0, 360))
 
 
 def curtain(tag, x1, y1, x2, y2):
@@ -77,59 +110,45 @@ def curtain(tag, x1, y1, x2, y2):
 
 
 def desk(tag, x, y, yaw=0.0):
-    part(f"Desk_{tag}_Top", "Cube", (x, y, 0.74), (1.6, 0.8, 0.05), "MI_Wood", yaw)
-    sx, sy = rot(x, y, yaw, 0.55, 0)
-    part(f"Desk_{tag}_Drawers", "Cube", (sx, sy, 0.36), (0.45, 0.75, 0.72), "MI_Cabinet", yaw, solid=True)
-    lx, ly = rot(x, y, yaw, -0.75, 0)
-    part(f"Desk_{tag}_Leg", "Cube", (lx, ly, 0.36), (0.05, 0.75, 0.72), "MI_Cabinet", yaw)
-    mx, my = rot(x, y, yaw, -0.1, 0.2)
-    part(f"Desk_{tag}_Monitor", "Cube", (mx, my, 0.97), (0.5, 0.05, 0.35), "MI_Cabinet", yaw)
-    cx, cy = rot(x, y, yaw, -0.1, -0.7)
-    tip = random.random() < 0.35
-    part(f"Desk_{tag}_Chair", "Cube", (cx, cy, 0.25 if tip else 0.47), (0.5, 0.5, 0.08), "MI_Cabinet",
-         yaw + random.uniform(-30, 30), roll=80.0 if tip else 0.0)
+    real(f"Desk_{tag}", HH + random.choice(("SM_Desk_01_v01", "SM_Desk_03_v01")), x, y, (1.7, 0.8), yaw, solid=True)
+    mx, my = rot(x, y, yaw, -0.1, 0.15)
+    real(f"Desk_{tag}_Monitor", HH + "SM_Computer_Monitor_01_v01", mx, my, (0.55, 0.25), yaw + 180, z=0.9)
+    cx, cy = rot(x, y, yaw, -0.1, -0.75)
+    real(f"Desk_{tag}_Chair", HH + "SM_Office_Chair_01_v01", cx, cy, (0.65, 0.65), yaw + random.uniform(-40, 40))
 
 
 def partition(tag, x, y, length, yaw=0.0):
-    part(f"Partition_{tag}", "Cube", (x, y, 0.65), (length, 0.06, 1.3), "MI_Curtain", yaw, solid=True)
+    real(f"Partition_{tag}", HH + "SM_Medical_Barrier_01_v01", x, y, (length, 0.5), yaw, solid=True)
 
 
 def shelf(tag, x, y, length, yaw=0.0, height=2.1):
     """Steel shelving unit with boxes on it: tall full cover."""
-    part(f"Shelf_{tag}_Back", "Cube", (x, y, height / 2), (length, 0.5, height), "MI_Cabinet", yaw, solid=True)
-    for i, z in enumerate([0.15, 0.7, 1.25, 1.8]):
+    n = max(1, round(length / 1.5))  # a row of real racks, back to back, filling the old shelf's length
+    for j in range(n):
         for side in (-1, 1):
-            ox, oy = rot(x, y, yaw, 0, side * 0.3)
-            part(f"Shelf_{tag}_Board{i}{side}", "Cube", (ox, oy, z), (length, 0.12, 0.03), "MI_Chrome", yaw)
-        for j in range(int(length / 0.5)):
-            if random.random() < 0.55:
-                side = random.choice((-1, 1))
-                bx, by = rot(x, y, yaw, -length / 2 + 0.3 + j * 0.5, side * 0.3)
-                part(f"Shelf_{tag}_Box{i}{j}", "Cube", (bx, by, z + 0.13), (0.3, 0.2, 0.22),
-                     random.choice(("MI_Sheet", "MI_Wood", "MI_Debris")), yaw)
+            rx, ry = rot(x, y, yaw, -length / 2 + (j + 0.5) * length / n, side * 0.32)
+            real(f"Shelf_{tag}_{j}{side}", HH + random.choice(("SM_Rack_05_v01", "SM_Rack_06_v01", "SM_Rack_09_v01")),
+                 rx, ry, (length / n, 0.62), yaw + (180 if side > 0 else 0), solid=True)
 
 
 def bench(tag, x, y, length=4.0, yaw=0.0):
-    part(f"Bench_{tag}_Body", "Cube", (x, y, 0.45), (length, 1.2, 0.9), "MI_Cabinet", yaw, solid=True)
-    part(f"Bench_{tag}_Top", "Cube", (x, y, 0.92), (length + 0.1, 1.3, 0.05), "MI_Chrome", yaw)
-    for j in range(int(length)):
-        ex, ey = rot(x, y, yaw, -length / 2 + 0.5 + j, random.uniform(-0.3, 0.3))
-        if random.random() < 0.5:
-            part(f"Bench_{tag}_Flask{j}", "Cylinder", (ex, ey, 1.07), (0.14, 0.14, 0.25), "MI_WindowCool", yaw)
-        else:
-            part(f"Bench_{tag}_Kit{j}", "Cube", (ex, ey, 1.1), (0.4, 0.35, 0.3), "MI_Cabinet", yaw + random.uniform(-15, 15))
+    for j, side in enumerate((-1, 1)):  # two lab benches back to back make one island
+        bx, by = rot(x, y, yaw, 0, side * 0.4)
+        for k, dx in enumerate((-length / 4, length / 4)):  # metal lab tables, two per side
+            tx, ty = rot(bx, by, yaw, dx, 0)
+            real(f"Bench_{tag}_{j}{k}", HH + "SM_Metal_Desk_01_v01", tx, ty, (length / 2, 0.78), yaw + (180 if side > 0 else 0), solid=True)
+        mx, my = rot(x, y, yaw, random.uniform(-0.8, 0.8), side * 0.4)
+        real(f"Bench_{tag}_Scope{j}", HH + random.choice(("SM_Pathology_Microscope_01_v01", "SM_Blood_Test_Machine_v01")),
+             mx, my, (0.45, 0.35), yaw + random.uniform(-30, 30), z=0.91)
 
 
 def gurney(tag, x, y, yaw=0.0):
-    part(f"Gurney_{tag}", "Cube", (x, y, 0.75), (2.0, 0.7, 0.08), "MI_Chrome", yaw, solid=True)
-    part(f"Gurney_{tag}_Pad", "Cube", (x, y, 0.82), (1.9, 0.65, 0.08), "MI_Sheet", yaw)
-    for i, (dx, dy) in enumerate([(-0.9, -0.3), (-0.9, 0.3), (0.9, -0.3), (0.9, 0.3)]):
-        lx, ly = rot(x, y, yaw, dx, dy)
-        part(f"Gurney_{tag}_Leg{i}", "Cylinder", (lx, ly, 0.37), (0.04, 0.04, 0.74), "MI_Chrome")
+    real(f"Gurney_{tag}", HH + random.choice(("SM_Stretcher_01_v01", "SM_Stretcher_02_v01", "SM_Stretcher_03_v01")),
+         x, y, (2.1, 0.8), yaw, solid=True)
 
 
 def crate(tag, x, y, s=1.2, z=0.0, yaw=0.0, solid=True):
-    part(f"Crate_{tag}", "Cube", (x, y, z + s / 2), (s, s, s), "MI_Wood", yaw, solid=solid)
+    real(f"Crate_{tag}", PA + random.choice(("SM_asset_01", "SM_asset_02")), x, y, (s, s), yaw, solid=solid, z=z)
 
 
 def barricade(tag, x, y, length, yaw=0.0):
@@ -143,10 +162,16 @@ def barricade(tag, x, y, length, yaw=0.0):
 
 def debris(tag, x, y, n=6, spread=2.0):
     for i in range(n):
-        s = random.uniform(0.15, 0.6)
-        part(f"Debris_{tag}_{i}", "Cube", (x + random.uniform(-spread, spread), y + random.uniform(-spread, spread), s * 0.2),
-             (s, s * random.uniform(0.6, 1.4), s * 0.4), random.choice(("MI_Debris", "MI_Sheet", "MI_Wood")),
-             random.uniform(0, 360), pitch=random.uniform(-15, 15))
+        px, py = x + random.uniform(-spread, spread), y + random.uniform(-spread, spread)
+        if random.random() < 0.35:  # rubble chunks stay as shapes; the rest is real hospital litter
+            s = random.uniform(0.15, 0.6)
+            part(f"Debris_{tag}_{i}", "Cube", (px, py, s * 0.2), (s, s * random.uniform(0.6, 1.4), s * 0.4), "MI_Debris",
+                 random.uniform(0, 360), pitch=random.uniform(-15, 15))
+        else:
+            name, fit = random.choice([("SM_Paper_01_v01", (0.3, 0.21)), ("SM_Rag_01_v01", (1.1, 0.8)), ("SM_Bandage_01_v01", (1.1, 0.25)),
+                                       ("SM_BloodBag_01_v01", (0.36, 0.19)), ("SM_Book_01_v01", (0.23, 0.16)),
+                                       (f"SM_Cardboard_{random.randint(1, 8):02d}_v01", (0.6, 0.5)), ("SM_TrashBasket_01_v01", (0.39, 0.39))])
+            real(f"Debris_{tag}_{i}", HH + name, px, py, fit, random.uniform(0, 360))
 
 
 def ceiling_tile(tag, x, y):
@@ -155,24 +180,15 @@ def ceiling_tile(tag, x, y):
 
 
 def car(tag, x, y, yaw, paint="MI_CarPaint", z=0.0, burnt=False):
-    body = "MI_Debris" if burnt else paint
-    part(f"Car_{tag}_Body", "Cube", (x, y, z + 0.65), (4.4, 1.8, 0.8), body, yaw, solid=True)
-    cx, cy = rot(x, y, yaw, -0.3, 0)
-    part(f"Car_{tag}_Cabin", "Cube", (cx, cy, z + 1.35), (2.3, 1.6, 0.6), body, yaw)
-    part(f"Car_{tag}_Glass", "Cube", (cx, cy, z + 1.36), (2.32, 1.5, 0.45), "MI_WindowCool", yaw)
-    for i, (dx, dy) in enumerate([(-1.4, -0.85), (-1.4, 0.85), (1.4, -0.85), (1.4, 0.85)]):
-        wx, wy = rot(x, y, yaw, dx, dy)
-        part(f"Car_{tag}_Wheel{i}", "Cylinder", (wx, wy, z + 0.35), (0.7, 0.7, 0.25), "MI_Cabinet", yaw, roll=90.0)
+    # Rusty wrecks: the pack is all burnt-out shells, so paint and burnt only pick which model.
+    real(f"Car_{tag}", random.choice(CARS[3:] if burnt else CARS[:4]), x, y, (4.4, 2.1), yaw, solid=True, z=z)
 
 
 def ambulance(tag, x, y, yaw):
-    part(f"Ambulance_{tag}_Box", "Cube", (x, y, 1.5), (4.2, 2.2, 2.4), "MI_Sheet", yaw, solid=True)
-    fx, fy = rot(x, y, yaw, 2.8, 0)
-    part(f"Ambulance_{tag}_Cab", "Cube", (fx, fy, 1.1), (1.6, 2.1, 1.6), "MI_Sheet", yaw, solid=True)
-    part(f"Ambulance_{tag}_Stripe", "Cube", (x, y, 1.3), (4.22, 2.22, 0.25), "MI_LampRed", yaw)
+    real(f"Ambulance_{tag}", RC + "SM_ivy_09", x, y, (5.6, 2.3), yaw, solid=True)
     for i, dy in enumerate((-0.6, 0.6)):
         bx, by = rot(x, y, yaw, 2.4, dy)
-        part(f"Ambulance_{tag}_Beacon{i}", "Cube", (bx, by, 2.0), (0.25, 0.4, 0.15), "MI_LampRed" if i else "MI_LampCool", yaw)
+        part(f"Ambulance_{tag}_Beacon{i}", "Cube", (bx, by, 2.4), (0.25, 0.4, 0.15), "MI_LampRed" if i else "MI_LampCool", yaw)
 
 
 # ---------------- light fixtures ----------------
@@ -218,7 +234,7 @@ def interior():
                 bed(f"W{side}{row}{col}", xb, sgn * yr, 90.0)
             for xc in (-35.0, -25.0):
                 curtain(f"W{side}{row}{int(-xc)}", xc, sgn * (yr - 1.4), xc, sgn * (yr + 1.4))
-        part(f"NurseCart_{side}", "Cube", (-30.0, sgn * 12.0, 0.5), (1.0, 0.6, 1.0), "MI_Cabinet", 15.0, solid=True)
+        real(f"NurseCart_{side}", HH + "SM_Treatment_Table_01_v01", -30.0, sgn * 12.0, (1.0, 0.5), 15.0, solid=True)
         curtain(f"Fallen{side}", -29.0, sgn * 18.6, -26.5, sgn * 19.4)
         debris(f"Ward{side}", -31.0, sgn * 11.5, 8, 2.5)
 
@@ -227,15 +243,15 @@ def interior():
         desk(f"O{i}", x, y, random.choice((0.0, 180.0)) + random.uniform(-6, 6))
         partition(f"O{i}", x, y + 1.0, 2.2)
     for j in range(5):
-        part(f"Filing_W{j}", "Cube", (-19.5, 6.0 + j * 0.8, 0.65), (0.6, 0.7, 1.3), "MI_Cabinet", solid=True)
-        part(f"Filing_E{j}", "Cube", (-0.5, 6.0 + j * 0.8, 0.65), (0.6, 0.7, 1.3), "MI_Cabinet", solid=True)
+        real(f"Filing_W{j}", HH + "SM_Rack_04_v01", -19.6, 6.0 + j * 0.9, (0.85, 0.55), 90.0, solid=True)
+        real(f"Filing_E{j}", HH + "SM_Rack_04_v01", -0.4, 6.0 + j * 0.9, (0.85, 0.55), -90.0, solid=True)
     debris("Office", -9.0, 12.0, 10, 3.0)
 
     # Pharmacy (south, x -20..0): rows of tall shelving, a counter by the door.
     for i, y in enumerate((-9.0, -13.0, -17.0)):
         shelf(f"P{i}", -14.0, y, 6.0)
-    part("Pharmacy_Counter", "Cube", (-6.0, -7.0, 0.55), (4.0, 0.8, 1.1), "MI_Wood", solid=True)
-    part("Pharmacy_CounterTop", "Cube", (-6.0, -7.0, 1.12), (4.1, 0.9, 0.05), "MI_Chrome")
+    for k, dx in enumerate((-1.0, 1.0)):
+        real(f"Pharmacy_Counter{k}", HH + "SM_Reception_03_v01", -6.0 + dx, -7.0, (2.0, 0.75), 0.0, solid=True)
     debris("Pharmacy", -13.0, -11.0, 10, 3.0)
 
     # Labs (x 0..20): four benches around the hold zone, fume hoods on the outer wall.
@@ -243,8 +259,9 @@ def interior():
         for i, (x, y) in enumerate([(5.5, 10.5), (14.5, 10.5), (5.5, 19.5), (14.5, 19.5)]):
             bench(f"L{side}{i}", x, sgn * y)
         for i, x in enumerate((8.0, 12.0)):
-            part(f"Hood_{side}{i}", "Cube", (x, sgn * 24.4, 1.2), (2.4, 0.9, 2.4), "MI_Chrome", solid=True)
-            part(f"Hood_{side}{i}_Glass", "Cube", (x, sgn * 23.94, 1.3), (2.2, 0.03, 0.9), "MI_WindowCool")
+            for k, dx in enumerate((-0.55, 0.55)):
+                real(f"Hood_{side}{i}{k}", HH + "SM_Fume_Cupboard_02_v01", x + dx, sgn * 24.45, (1.05, 0.85),
+                     0.0 if sgn > 0 else 180.0, solid=True)
         debris(f"Lab{side}", 10.0, sgn * 7.5, 6, 2.0)
 
     # Stairwells (x 20..40): the stair cores are rubble-choked; supply crates and a barricade line.
@@ -273,7 +290,7 @@ def interior():
     for x in (-30, -10, 10, 30):
         for y in (14, -14):
             for dx, dy in ((-6, -6), (6, 6)):
-                point(f"Fill_{x + dx}_{y + dy}", (x + dx, y + dy, 2.2), 160, 1300, (0.85, 0.7, 0.55))
+                point(f"Fill_{x + dx}_{y + dy}", (x + dx, y + dy, 2.2), 300, 1500, (0.85, 0.7, 0.55))
 
 
 # ---------------- outside: the yard, the street, the city ----------------
@@ -307,11 +324,42 @@ def exterior():
     # The street beyond the west fence: lamps (one dead), parked wrecks.
     for i, y in enumerate((-30.0, -10.0, 10.0, 30.0)):
         if i != 2:
-            point(f"Street_{i}", (-82.0, y, 7.0), 900, 2600, (1.0, 0.62, 0.32), folder="World")
+            point(f"Street_{i}", (-82.0, y, 7.0), 1600, 3000, (1.0, 0.62, 0.32), folder="World")
         else:
             part(f"Pole_Street_{i}", "Cylinder", (-82.0, y, 3.5), (0.18, 0.18, 7.0), "MI_Cabinet", folder="World")
     for i, (y, yaw) in enumerate([(-22.0, 92.0), (-4.0, 85.0), (19.0, 95.0)]):
         car(f"St{i}", -91.0, y, yaw, burnt=i == 1)
+
+    # Dekogon City Street Props (Fab, free): containers past the far kerb, signs and site junk along the street.
+    DK = "/Game/Deko_MatrixDemo/City/Meshes/"
+    # Only A01 (20 ft) and B02 (10 ft) are whole containers; the C and *04 meshes are loose door panels.
+    for i, (y, v, ln) in enumerate([(-36.0, "A01", 6.1), (-27.0, "B02", 3.1), (6.0, "A01", 6.1), (32.0, "A01", 6.1)]):
+        real(f"Container_{i}", DK + f"SM_ShippingContainer_{v}_N1", -102.0, y, (ln, 2.44), yaw=90.0 + random.uniform(-4, 4),
+             solid=True, folder="World")
+    real("Container_Stack", DK + "SM_ShippingContainer_A01_N1", -102.0, -36.0, (6.1, 2.44), yaw=93.0, folder="World", z=2.9)
+    for i, (y, v) in enumerate([(-34.0, "A01"), (-14.0, "C01"), (2.0, "E01"), (34.0, "B01")]):
+        real(f"StreetSign_{i}", DK + f"SM_CTY_StreetSign_{v}_N1", -95.5, y, (0.6, 0.6), yaw=90.0, folder="World")
+    real("SignAd_0", DK + "SM_StandingSignAd_A01_N1", -96.0, -8.0, (1.2, 0.6), yaw=90.0, folder="World")
+    real("Scaffold_0", DK + "SM_Scaffolding_A01_N1", -99.0, 16.0, (6.0, 1.5), yaw=90.0, folder="World")
+    for i, (x, y, v) in enumerate([(-62.0, 8.0, "A01"), (-55.0, -9.0, "B01"), (-68.0, -4.0, "C01")]):
+        real(f"Pallet_{i}", DK + f"SM_WoodenPallet_{v}_N1", x, y, (1.2, 1.0), yaw=random.uniform(0, 360), folder="Yard")
+    real("Lumber_0", DK + "SM_LumberStack_A01_N1", -73.0, 2.0, (3.0, 1.2), yaw=15.0, folder="Yard")
+    real("Plywood_0", DK + "SM_PlywoodBoards_C01_N1", -49.0, 17.0, (2.4, 1.2), yaw=-20.0, folder="Yard")
+
+    # Urban Trash (Fab, free, Megascans): bags and bins on the kerbs, rubble and burnt scatter in the yard. Decoration only.
+    MS = "/Game/Scene_Trash/Assets/MS/3D/"
+    BAGS, BIN = MS + "Ind_Tra_Bags_Plastic_Pack_01/SM_Ind_Tra_Bags_Plastic_Pack_01", MS + "Urb_Str_Bin_Trash_Metal_Worn_02/SM_Urb_Str_Bin_Trash_Metal_Worn_02"
+    BAG, BOX = MS + "Ind_Tra_Bag_Plastic_Tied_02/SM_Ind_Tra_Bag_Plastic_Tied_02", MS + "Ind_War_Storage_Box_Cardboard_Set_01/SM_Ind_War_Storage_Box_Cardboard_Set_01_A"
+    SHEET = MS + "Ind_War_Storage_Sheet_Cardboard_Flattened_02/SM_Ind_War_Storage_Sheet_Cardboard_Flattened_02"
+    for i, y in enumerate((-31.0, -18.0, -2.0, 13.0, 27.0)):
+        real(f"Bags_{i}", BAGS, -95.0, y, (1.8, 1.2), yaw=random.uniform(0, 360), folder="World")
+        real(f"Bin_{i}", BIN, -95.2, y + 2.0, (0.7, 0.7), yaw=random.uniform(0, 360), folder="World")
+        real(f"Bag_{i}", BAG, -81.0, y + 5.0, (0.6, 0.5), yaw=random.uniform(0, 360), folder="World")
+    for i, (x, y) in enumerate([(-57.0, 14.0), (-72.0, -9.0), (-48.0, -16.0)]):
+        real(f"Boxes_{i}", BOX, x, y, (1.0, 0.8), yaw=random.uniform(0, 360), folder="Yard")
+        real(f"Sheet_{i}", SHEET, x + 1.5, y - 1.0, (1.2, 0.9), yaw=random.uniform(0, 360), folder="Yard")
+    real("Rubble_0", MS + "Ind_Rub_Pile_Debris_Concrete_M_01/SM_Ind_Rub_Pile_Debris_Concrete_M_01", -74.0, 12.0, (2.5, 2.0), folder="Yard")
+    real("Burnt_0", MS + "Ind_Con_Scatter_Debris_Burnt_01/SM_Ind_Con_Scatter_Debris_Burnt_01", -58.0, -3.0, (3.0, 2.0), yaw=20.0, folder="Yard")
 
     # The city: dark blocks on every side with a few windows still lit, and a tree line.
     for i in range(46):
@@ -326,7 +374,7 @@ def exterior():
             fx, fsize, along, n_cols = y - math.copysign(sy / 2 + 0.05, y), (1.4, 0.1), "x", int(sx / 4)
         for r in range(int(h / 3.5)):
             for c in range(n_cols):
-                if random.random() > 0.08:
+                if random.random() > 0.2:
                     continue
                 off = -((n_cols - 1) * 4) / 2 + c * 4
                 wx, wy = (fx, y + off) if along == "y" else (x + off, fx)
@@ -340,12 +388,14 @@ def exterior():
             x, y = -120 + edge - 204, random.choice((-1, 1)) * random.uniform(60, 75)
         else:
             x, y = random.choice((-124 - random.uniform(0, 10), 88 + random.uniform(0, 10))), random.uniform(-45, 45)
-        h = random.uniform(6, 12)
-        part(f"Tree_{i}", "Cylinder", (x, y, h / 2), (0.5, 0.5, h), "MI_Cabinet", folder="World")
-        for k in range(2):
-            d = random.uniform(4, 7)
-            part(f"Tree_{i}_C{k}", "Sphere", (x + random.uniform(-1, 1), y + random.uniform(-1, 1), h + k * 2 - 1), (d, d, d * 0.8),
-                 "MI_Foliage", folder="World")
+        d = random.uniform(5, 8)
+        real(f"Tree_{i}", random.choice(TREES), x, y, (d, d), yaw=random.uniform(0, 360), folder="World")
+
+    # The city is burning: low orange glows between the blocks, seen through the haze.
+    for i in range(8):
+        ang = random.uniform(0, 2 * math.pi)
+        point(f"CityFire_{i}", (-18.0 + math.cos(ang) * random.uniform(150, 260), math.sin(ang) * random.uniform(100, 220), 4.0),
+              60000, 9000, (1.0, 0.45, 0.15), folder="World")
 
     # The moon, opposite the moonlight's direction (Moon light: pitch -35, yaw 40).
     p, yw = math.radians(35.0), math.radians(40.0)
