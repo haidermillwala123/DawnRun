@@ -5,10 +5,11 @@
 #include "DawnRunGameMode.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "DrawDebugHelpers.h"
+#include "DawnRunAtmosphere.h"
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
@@ -123,8 +124,30 @@ void ADawnRunBoss::Think()
 void ADawnRunBoss::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (!HasAuthority() || IsDead() || !Target.IsValid()) { return; }
+	if (!HasAuthority() || IsDead()) { return; }
 	const float Now = GetWorld()->GetTimeSeconds();
+
+	if (!bHomeSet && !GetCharacterMovement()->IsFalling())
+	{
+		Home = GetActorLocation();
+		bHomeSet = true;
+	}
+	if (bHomeSet)
+	{
+		// Off the edge: more than 4 m below the roof, or falling for over 2.5 s.
+		FallingSince = GetCharacterMovement()->IsFalling() ? (FallingSince < 0.f ? Now : FallingSince) : -1.f;
+		if (GetActorLocation().Z < Home.Z - 400.f || (FallingSince > 0.f && Now - FallingSince > 2.5f))
+		{
+			GetCharacterMovement()->StopMovementImmediately();
+			TeleportTo(Home, GetActorRotation(), false, true);
+			FallingSince = -1.f;
+			ChargeUntil = -1.f;
+			StunnedUntil = Now + 1.f;   // a beat to land before it comes again
+			MulticastTelegraph(Home, SlamRadius, FColor(255, 200, 120));
+			return;
+		}
+	}
+	if (!Target.IsValid()) { return; }
 	if (Now < StunnedUntil) { return; }
 
 	const FVector To = Target->GetActorLocation() - GetActorLocation();
@@ -185,5 +208,26 @@ float ADawnRunBoss::DamageScale(bool bRadial, bool bHeadshot, bool bBack, AContr
 
 void ADawnRunBoss::MulticastTelegraph_Implementation(FVector_NetQuantize Where, float Radius, FColor Color)
 {
-	DrawDebugCircle(GetWorld(), FVector(Where) + FVector(0, 0, -150.f), Radius, 48, Color, false, 1.f, 0, 8.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+	const FVector Floor = FVector(Where) + FVector(0, 0, -150.f);
+	// Red is the warning (a flickering ring that holds where the slam will land); pale is the impact itself.
+	if (Color.G < 150)
+	{
+		DawnRunFeel::Ring(GetWorld(), Floor, Radius, Color, 1.f, true);
+		return;
+	}
+	DawnRunFeel::Ring(GetWorld(), Floor, Radius, Color, 0.5f, false);
+	for (int32 i = 0; i < 8; ++i)
+	{
+		const FVector Dir = FMath::VRand().GetSafeNormal2D();
+		DawnRunFeel::DustPuff(GetWorld(), Floor + Dir * Radius * 0.3f + FVector(0, 0, 40.f), FMath::FRandRange(160.f, 280.f), Dir * FMath::FRandRange(300.f, 600.f));
+	}
+	if (GetNetMode() == NM_DedicatedServer) { return; }
+	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		if (ADawnRunCharacter* Me = Cast<ADawnRunCharacter>(PC->GetPawn()))
+		{
+			const float D = FVector::Dist2D(Me->GetActorLocation(), Floor);
+			Me->AddShake(FMath::GetMappedRangeValueClamped(FVector2D(Radius, Radius * 3.f), FVector2D(1.f, 0.f), D));
+		}
+	}
 }

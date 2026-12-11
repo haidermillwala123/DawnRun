@@ -20,6 +20,7 @@ public:
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
 	virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser) override;
 
 	// Server: call right after spawning (or, better, between SpawnActorDeferred and FinishSpawning,
@@ -84,6 +85,29 @@ protected:
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastScream();
 
+	// Brute charge wind-up: it stops, roars and its back glows hot for 0.6 s before it charges.
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastChargeWindup();
+
+	// Brute armor (front plates, shoulder pads) and the glowing weak spot on its back, made when the type
+	// becomes Brute so other zombies carry no extra components.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> ArmorParts;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> BackSpot;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialInstanceDynamic> BackSpotMID;
+
+	void BuildBruteArmor();
+
+	// Footsteps (cosmetic, every machine): distance walked since the last step.
+	float StrideDistance = 0.f;
+	FVector LastFootPos = FVector::ZeroVector;
+	float WindupGlowUntil = -1.f;
+	void TickFootsteps(float DeltaSeconds);
+
 	// Client-side voice: idle moans on a timer, and one roar when a Brute or the boss shows up.
 	FTimerHandle MoanTimer;
 	bool bRoared = false;
@@ -112,6 +136,7 @@ protected:
 	bool bDead = false;
 	bool bScreamed = false;
 	float NextChargeTime = 0.f;
+	float ChargeStart = -100.f;
 	float BaseSpeed = 170.f;
 	// Stuck check: closest it has got to its target, and when it last got closer.
 	float ClosestDist = TNumericLimits<float>::Max();

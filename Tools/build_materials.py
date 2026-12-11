@@ -199,4 +199,23 @@ MEL.connect_material_property(col, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR
 MEL.recompile_material(mat)
 lib.save_loaded_asset(mat)
 
+# Dust: unlit translucent puff, soft at the edges (1 - fresnel on a sphere), for footstep dust, wind-blown
+# dust and the motes in the flashlight beam. The code falls back to M_Tracer when this is missing.
+mat = new_material("M_Dust")
+mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+col = node(unreal.MaterialExpressionVectorParameter, -400, 0, parameter_name="Color",
+           default_value=unreal.LinearColor(0.35, 0.31, 0.25, 1))
+opacity = node(unreal.MaterialExpressionScalarParameter, -600, 200, parameter_name="Opacity", default_value=0.35)
+fres = node(unreal.MaterialExpressionFresnel, -800, 300, exponent=1.5)
+soft = node(unreal.MaterialExpressionOneMinus, -600, 300)
+op = node(unreal.MaterialExpressionMultiply, -300, 250)
+link(fres, "", soft, "")
+link(opacity, "", op, "A")
+link(soft, "", op, "B")
+MEL.connect_material_property(col, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+MEL.connect_material_property(op, "", unreal.MaterialProperty.MP_OPACITY)
+MEL.recompile_material(mat)
+lib.save_loaded_asset(mat)
+
 unreal.log("DAWNRUN_MATERIALS_OK")

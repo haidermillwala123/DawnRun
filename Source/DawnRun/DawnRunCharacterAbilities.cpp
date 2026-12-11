@@ -12,7 +12,8 @@
 #include "DawnRunZombie.h"
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "DrawDebugHelpers.h"
+#include "Components/CapsuleComponent.h"
+#include "DawnRunAtmosphere.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -185,6 +186,7 @@ void ADawnRunCharacter::Tick(float DeltaSeconds)
 	// Other players' cameras have no controller here: aim their beam with the replicated view pitch.
 	if (!IsLocallyControlled()) { Flashlight->SetWorldRotation(GetBaseAimRotation()); }
 	Flashlight->SetVisibility(!IsOut());
+	TickFeel(DeltaSeconds);
 	if (HasAuthority() && !IsOut() && ShoveCharges < 3.f)
 	{
 		ShoveCharges = FMath::Min(3.f, ShoveCharges + DeltaSeconds / 2.5f);   // one shove back every 2.5 s
@@ -353,10 +355,9 @@ void ADawnRunCharacter::PassCurePressed() { if (bHasCure && !IsOut()) { ServerPa
 
 void ADawnRunCharacter::MulticastRing_Implementation(FVector_NetQuantize Where, float Radius, FColor Color)
 {
-	// shortcut: debug rings as ability FX until the Niagara feel pack lands
-	if (GetNetMode() == NM_DedicatedServer) { return; }
-	DrawDebugCircle(GetWorld(), FVector(Where) + FVector(0, 0, -80.f), Radius, 48, Color, false, 0.6f, 0, 6.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
-	DrawDebugCircle(GetWorld(), FVector(Where) + FVector(0, 0, -80.f), Radius * 0.6f, 32, Color, false, 0.4f, 0, 3.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+	// Two expanding shockwave rings on the floor (real meshes, so they show in Shipping builds too).
+	DawnRunFeel::Ring(GetWorld(), FVector(Where), Radius, Color, 0.6f, false);
+	DawnRunFeel::Ring(GetWorld(), FVector(Where), Radius * 0.6f, Color, 0.4f, false);
 }
 
 // ---------- Abilities (GAME_DESIGN section 6) ----------
@@ -547,4 +548,117 @@ void ADawnRunCharacter::ServerVoteSkip_Implementation()
 void ADawnRunCharacter::ServerAskVale_Implementation(const FString& Question)
 {
 	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnAskVale(this, Question.Left(120)); }
+}
+
+// ---------- Sprint, footsteps and camera feel ----------
+
+void ADawnRunCharacter::SprintPressed()
+{
+	bWantsSprint = true;
+	if (!HasAuthority()) { ServerSetSprint(true); }
+}
+
+void ADawnRunCharacter::SprintReleased()
+{
+	bWantsSprint = false;
+	if (!HasAuthority()) { ServerSetSprint(false); }
+}
+
+void ADawnRunCharacter::ServerSetSprint_Implementation(bool bWants) { bWantsSprint = bWants; }
+
+void ADawnRunCharacter::UpdateSprint()
+{
+	// Server and owner both decide, from the same inputs, so the owner's movement prediction agrees.
+	if (!HasAuthority() && !IsLocallyControlled()) { return; }
+	if (IsOut()) { bSprinting = false; return; }   // OnRep_Downed owns the speed while downed or dead
+	const FVector V = GetVelocity().GetSafeNormal2D();
+	const bool bForward = (V | GetActorForwardVector()) > 0.55f && GetVelocity().Size2D() > 150.f;
+	// Holding Shift starts it from a standstill too: speed builds up, then the forward check applies.
+	const bool bStarting = bWantsSprint && GetVelocity().Size2D() <= 150.f;
+	bSprinting = bWantsSprint && !IsPinned() && !bReloading && (bForward || bStarting);
+	GetCharacterMovement()->MaxWalkSpeed = DefaultWalkSpeed * (bSprinting ? 1.45f : 1.f);
+}
+
+void ADawnRunCharacter::TickFeel(float DeltaSeconds)
+{
+	UpdateSprint();
+	if (GetNetMode() == NM_DedicatedServer) { return; }
+
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	const bool bFalling = Move->IsFalling();
+	if (bFalling) { FallSpeed = FMath::Max(FallSpeed, -GetVelocity().Z); }
+
+	// Footsteps: one per stride walked on the ground. Longer strides when sprinting.
+	const FVector Pos = GetActorLocation();
+	const FVector Moved = Pos - LastFeelPos;
+	LastFeelPos = Pos;
+	const float Speed = GetVelocity().Size2D();
+	const float Stride = bSprinting ? 185.f : 150.f;
+	if (!bFalling && !IsOut() && Moved.SizeSquared() < FMath::Square(400.f))
+	{
+		StepDistance += Moved.Size2D();
+		if (StepDistance >= Stride && Speed > 60.f)
+		{
+			StepDistance = 0.f;
+			bLeftFoot = !bLeftFoot;
+			const FVector Feet = Pos - FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+			const DawnRunFeel::ESurface Surface = DawnRunFeel::SurfaceUnder(GetWorld(), Pos, this);
+			const bool bMine = IsLocallyControlled();
+			const float Volume = (bSprinting ? 0.8f : 0.5f) * (bMine ? 0.8f : 1.f);
+			DawnRunFeel::Footstep(GetWorld(), Feet, Surface, Volume, (bLeftFoot ? 0.97f : 1.03f) * (bSprinting ? 0.95f : 1.f));
+			if (bSprinting)
+			{
+				// Sprinting kicks dust up behind you.
+				const FVector Side = GetActorRightVector() * (bLeftFoot ? -14.f : 14.f);
+				DawnRunFeel::DustPuff(GetWorld(), Feet + Side + FVector(0, 0, 8.f), FMath::FRandRange(28.f, 45.f), -GetVelocity() * 0.15f + FVector(0, 0, 25.f));
+			}
+		}
+	}
+	else if (bFalling)
+	{
+		StepDistance = Stride * 0.6f;   // the first step after landing comes quickly
+	}
+
+	if (!IsLocallyControlled()) { return; }
+
+	// Head bob: the view dips on each footfall and sways side to side, more when sprinting.
+	const float WantBob = (bFalling || IsOut() || Speed < 60.f) ? 0.f : (bSprinting ? 2.6f : 1.2f);
+	BobAmount = FMath::FInterpTo(BobAmount, WantBob, DeltaSeconds, 6.f);
+	const float Frac = FMath::Clamp(StepDistance / Stride, 0.f, 1.f);
+	const float Lift = FMath::Sin(Frac * PI);
+	const float BobZ = -BobAmount * (1.f - Lift);
+	const float BobY = BobAmount * 0.5f * Lift * (bLeftFoot ? 1.f : -1.f);
+
+	// Shake: random jitter that dies away over about half a second.
+	ShakeAmount = FMath::Max(0.f, ShakeAmount - DeltaSeconds * 2.2f);
+	const float S = ShakeAmount * ShakeAmount * 7.f;
+	const FVector Shake(0.f, FMath::FRandRange(-S, S), FMath::FRandRange(-S, S));
+
+	const float BaseZ = bDowned ? -40.f : 64.f;
+	Camera->SetRelativeLocation(FVector(0.f, BobY, BaseZ + BobZ) + Shake);
+	if (ShakeAmount > 0.05f)
+	{
+		AddControllerPitchInput(FMath::FRandRange(-0.15f, 0.15f) * ShakeAmount);
+		AddControllerYawInput(FMath::FRandRange(-0.15f, 0.15f) * ShakeAmount);
+	}
+
+	// A slightly wider view while sprinting sells the speed.
+	Camera->SetFieldOfView(FMath::FInterpTo(Camera->FieldOfView, bSprinting ? 98.f : 90.f, DeltaSeconds, 8.f));
+}
+
+void ADawnRunCharacter::Landed(const FHitResult& Hit)
+{
+	Super::Landed(Hit);
+	const float Impact = FMath::Max(FallSpeed, -GetVelocity().Z);
+	FallSpeed = 0.f;
+	if (GetNetMode() == NM_DedicatedServer || Impact < 350.f) { return; }
+
+	// A thud for the landing, louder for a longer fall, with a puff of dust and a dip of the camera.
+	const float K = FMath::GetMappedRangeValueClamped(FVector2D(350.f, 1200.f), FVector2D(0.3f, 1.f), Impact);
+	const FVector Feet = Hit.ImpactPoint;
+	const DawnRunFeel::ESurface Surface = DawnRunFeel::SurfaceUnder(GetWorld(), GetActorLocation(), this);
+	DawnRunFeel::Footstep(GetWorld(), Feet, Surface, 0.6f + 0.5f * K, 0.8f);
+	DawnRunFeel::Footstep(GetWorld(), Feet, Surface, 0.4f + 0.4f * K, 0.7f);
+	DawnRunFeel::DustPuff(GetWorld(), Feet + FVector(0, 0, 10.f), 60.f + 80.f * K);
+	if (IsLocallyControlled()) { AddShake(0.25f * K); }
 }

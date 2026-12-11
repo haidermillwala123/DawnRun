@@ -11,7 +11,6 @@
 #include "Engine/OverlapResult.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "DrawDebugHelpers.h"
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "EnhancedInputComponent.h"
@@ -68,6 +67,8 @@ ADawnRunCharacter::ADawnRunCharacter()
 	Flashlight->SetOuterConeAngle(26.f);
 	Flashlight->SetLightColor(FLinearColor(1.f, 0.95f, 0.85f));
 	Flashlight->SetCastShadows(false);
+	// The beam shows in the volumetric fog (a visible cone of light, with dust in it: see ADawnRunAtmosphere).
+	Flashlight->SetVolumetricScatteringIntensity(2.5f);
 
 	MuzzleLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("MuzzleLight"));
 	MuzzleLight->SetupAttachment(Camera);
@@ -110,6 +111,7 @@ void ADawnRunCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME(ADawnRunCharacter, PingSpot);
 	DOREPLIFETIME(ADawnRunCharacter, PingAt);
 	DOREPLIFETIME(ADawnRunCharacter, bPingZombie);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, bSprinting, COND_SkipOwner);   // the owner decides its own
 }
 
 // ---------- Input (built in code: no .uasset files to lock or merge) ----------
@@ -138,6 +140,7 @@ void ADawnRunCharacter::BuildInput()
 	Slot2Action = NewObject<UInputAction>(this, TEXT("IA_Slot2"));
 	CycleAction = NewObject<UInputAction>(this, TEXT("IA_CycleWeapon"));
 	PickupAction = NewObject<UInputAction>(this, TEXT("IA_PickupWeapon"));
+	SprintAction = NewObject<UInputAction>(this, TEXT("IA_Sprint"));
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Default"));
 
@@ -177,6 +180,7 @@ void ADawnRunCharacter::BuildInput()
 	MappingContext->MapKey(CycleAction, EKeys::MouseScrollUp);
 	MappingContext->MapKey(CycleAction, EKeys::MouseScrollDown);
 	MappingContext->MapKey(PickupAction, EKeys::E);
+	MappingContext->MapKey(SprintAction, EKeys::LeftShift);
 }
 
 void ADawnRunCharacter::NotifyControllerChanged()
@@ -229,6 +233,8 @@ void ADawnRunCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	Input->BindAction(Slot2Action, ETriggerEvent::Started, this, &ADawnRunCharacter::SelectSlot2);
 	Input->BindAction(CycleAction, ETriggerEvent::Started, this, &ADawnRunCharacter::CycleWeapon);
 	Input->BindAction(PickupAction, ETriggerEvent::Started, this, &ADawnRunCharacter::PickupPressed);
+	Input->BindAction(SprintAction, ETriggerEvent::Started, this, &ADawnRunCharacter::SprintPressed);
+	Input->BindAction(SprintAction, ETriggerEvent::Completed, this, &ADawnRunCharacter::SprintReleased);
 }
 
 void ADawnRunCharacter::Move(const FInputActionValue& Value)

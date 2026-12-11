@@ -56,4 +56,10 @@ private:
 	float NextSummon = 0.f;
 	float LastMelee = -100.f;
 	FTimerHandle SlamTimer;
+
+	// Fall recovery: the boss steers straight at players with no navmesh, so it can walk off the roof edge.
+	// If it ends up well below where it spawned it is put back, instead of the run waiting forever for a kill.
+	FVector Home = FVector::ZeroVector;
+	bool bHomeSet = false;
+	float FallingSince = -1.f;
 };

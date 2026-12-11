@@ -1,5 +1,6 @@
 #include "DawnRunZombie.h"
 #include "DawnRunFX.h"
+#include "DawnRunAtmosphere.h"
 
 #include "AIController.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -10,6 +11,9 @@
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
@@ -27,7 +31,7 @@ namespace
 		{
 		case EZombieType::Runner:   return { 50.f, 470.f, 7.f, 0.9f, FLinearColor(0.20f, 0.08f, 0.06f), 0.92f };
 		case EZombieType::Screamer: return { 60.f, 260.f, 5.f, 1.2f, FLinearColor(0.35f, 0.30f, 0.12f), 1.0f };
-		// Brute: 600 hp, slow, charges; body shots 25%, back weak spot 3x (GAME_DESIGN section 7).
+		// Brute: 600 hp, slow, charges; armored front 40%, head 100%, back weak spot 3x (GAME_DESIGN section 7).
 		case EZombieType::Brute:    return { 600.f, 140.f, 25.f, 1.6f, FLinearColor(0.30f, 0.10f, 0.12f), 1.45f };
 		// Subject Seven: health is set by the GameMode (30x Walker x difficulty).
 		case EZombieType::Boss:     return { 2250.f, 260.f, 20.f, 1.5f, FLinearColor(0.42f, 0.40f, 0.46f), 2.4f };
@@ -48,6 +52,28 @@ namespace
 	constexpr float StuckMinDistance = 1500.f;
 	// Below this the zombie fell through the level.
 	constexpr float FellOutZ = -1500.f;
+	// Brute: the armor stops most of a frontal shot. 25% made a Brute soak 2.5 full rifle mags from the front,
+	// so it read as a bug ("they don't die"); 40% keeps flanking worth it without making the front hopeless.
+	constexpr float BruteFrontScale = 0.4f;
+	constexpr float BruteBackScale = 3.f;
+	constexpr float BruteWindup = 0.6f;
+	constexpr float BruteChargeTime = 1.2f;
+	// Footsteps are only played within this distance of the local player.
+	constexpr float StepHearRange = 2800.f;
+
+	UStaticMeshComponent* MakePart(AActor* Owner, USceneComponent* Parent, UStaticMesh* Mesh, const FVector& Loc, const FRotator& Rot, const FVector& Scale)
+	{
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(Owner);
+		C->SetupAttachment(Parent);
+		C->SetStaticMesh(Mesh);
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCanEverAffectNavigation(false);
+		C->SetGenerateOverlapEvents(false);
+		C->SetRelativeLocationAndRotation(Loc, Rot);
+		C->SetRelativeScale3D(Scale);
+		C->RegisterComponent();
+		return C;
+	}
 }
 
 ADawnRunZombie::ADawnRunZombie()
@@ -134,6 +160,7 @@ void ADawnRunZombie::ApplyLook()
 	if (UMaterialInstanceDynamic* M = BodyMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), S.Body); }
 	if (UMaterialInstanceDynamic* M = HeadMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.45f, 0.42f, 0.36f)); }
 	SetActorScale3D(FVector(S.Scale));
+	if (Type == EZombieType::Brute) { BuildBruteArmor(); }
 	if (!bRoared && (Type == EZombieType::Brute || Type == EZombieType::Boss))
 	{
 		bRoared = true;
@@ -249,12 +276,23 @@ void ADawnRunZombie::Think()
 	// Brute charge: a short burst of speed when it gets in range.
 	if (Type == EZombieType::Brute)
 	{
-		if (Dist < 900.f && Dist > 300.f && Now >= NextChargeTime)
+		// It stops and roars first (MulticastChargeWindup), so players get a fair moment to dodge or turn.
+		if (Dist < 900.f && Dist > 300.f && Now >= NextChargeTime && CanReach(Target))
 		{
-			NextChargeTime = Now + 7.f;
+			ChargeStart = Now + BruteWindup;
+			NextChargeTime = ChargeStart + 7.f;
+			GetCharacterMovement()->MaxWalkSpeed = 30.f;
+			MulticastChargeWindup();
+		}
+		else if (Now < ChargeStart)
+		{
+			GetCharacterMovement()->MaxWalkSpeed = 30.f;
+		}
+		else if (Now < ChargeStart + BruteChargeTime)
+		{
 			GetCharacterMovement()->MaxWalkSpeed = 620.f;
 		}
-		else if (Now > NextChargeTime - 5.8f)
+		else
 		{
 			GetCharacterMovement()->MaxWalkSpeed = BaseSpeed;
 		}
@@ -338,8 +376,8 @@ float ADawnRunZombie::DamageScale(bool bRadial, bool bHeadshot, bool bBack, ACon
 {
 	if (Type == EZombieType::Brute)
 	{
-		if (bRadial) { return 1.f; }
-		return bBack ? 3.f : 0.25f;
+		if (bRadial || bHeadshot) { return 1.f; }   // bombs and the unarmored head do full damage
+		return bBack ? BruteBackScale : BruteFrontScale;
 	}
 	return bHeadshot ? HeadshotMultiplier : 1.f;
 }
@@ -382,6 +420,8 @@ void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDi
 {
 	// shortcut: physics-tumbling stand-in pieces as the ragdoll; real skeletal ragdolls (cap 6-8) arrive with the Mixamo zombies
 	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	for (UStaticMeshComponent* Part : ArmorParts) { if (Part) { Part->SetVisibility(false); } }
+	if (BackSpot) { BackSpot->SetVisibility(false); }
 	DawnRunFX::BloodPool(GetWorld(), GetActorLocation(), GetActorScale3D().X);
 	if (bHeadshot) { DawnRunFX::Blood(GetWorld(), GetActorLocation() + FVector(0, 0, 70.f) * GetActorScale3D().Z, FVector(HitDirection), 2.f); }
 	for (UStaticMeshComponent* Piece : { BodyMesh.Get(), HeadMesh.Get() })
@@ -402,6 +442,111 @@ void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDi
 	HeadMesh->AddImpulse(Dir * (bHeadshot ? 900.f : 200.f) + FVector(0, 0, bHeadshot ? 500.f : 100.f), NAME_None, true);
 }
 
+void ADawnRunZombie::BuildBruteArmor()
+{
+	if (BackSpot) { return; }
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (!Cube || !Sphere) { return; }
+	USceneComponent* Root = GetCapsuleComponent();
+
+	// Hunched: head low and forward, like it is leading with its shoulders.
+	HeadMesh->SetRelativeLocation(FVector(18.f, 0.f, 58.f));
+
+	// Riveted plates (dark metal) on the chest and both shoulders: the parts that shrug off bullets.
+	const FLinearColor Plate(0.06f, 0.06f, 0.07f);
+	ArmorParts.Add(MakePart(this, Root, Cube, FVector(24.f, 0.f, 18.f), FRotator(-8.f, 0.f, 0.f), FVector(0.12f, 0.62f, 0.7f)));
+	ArmorParts.Add(MakePart(this, Root, Cube, FVector(22.f, 0.f, -28.f), FRotator(6.f, 0.f, 0.f), FVector(0.1f, 0.55f, 0.36f)));
+	ArmorParts.Add(MakePart(this, Root, Cube, FVector(4.f, 34.f, 46.f), FRotator(0.f, 0.f, 22.f), FVector(0.5f, 0.24f, 0.14f)));
+	ArmorParts.Add(MakePart(this, Root, Cube, FVector(4.f, -34.f, 46.f), FRotator(0.f, 0.f, -22.f), FVector(0.5f, 0.24f, 0.14f)));
+	for (UStaticMeshComponent* Part : ArmorParts)
+	{
+		if (UMaterialInstanceDynamic* M = Part->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), Plate); }
+	}
+
+	// The weak spot: an exposed, glowing growth between the shoulder blades. Hit it from behind for 3x.
+	BackSpot = MakePart(this, Root, Sphere, FVector(-26.f, 0.f, 26.f), FRotator::ZeroRotator, FVector(0.34f, 0.42f, 0.42f));
+	BackSpot->SetCastShadow(false);
+	if (UMaterialInterface* Glow = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Emissive.M_Emissive")))
+	{
+		BackSpotMID = UMaterialInstanceDynamic::Create(Glow, this);
+		BackSpot->SetMaterial(0, BackSpotMID);
+	}
+	else
+	{
+		BackSpotMID = BackSpot->CreateDynamicMaterialInstance(0);
+	}
+	if (BackSpotMID)
+	{
+		BackSpotMID->SetVectorParameterValue(TEXT("Color"), FLinearColor(1.f, 0.35f, 0.05f));
+		BackSpotMID->SetScalarParameterValue(TEXT("Strength"), 6.f);
+	}
+}
+
+void ADawnRunZombie::MulticastChargeWindup_Implementation()
+{
+	if (GetNetMode() == NM_DedicatedServer) { return; }
+	WindupGlowUntil = GetWorld()->GetTimeSeconds() + BruteWindup + BruteChargeTime;
+	DawnRunFX::Sound(GetWorld(), TEXT("S_Brute_Roar"), GetActorLocation(), 1.f, 1.1f);
+	DawnRunFeel::DustPuff(GetWorld(), GetActorLocation() - FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 20.f), 180.f);
+}
+
+void ADawnRunZombie::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (GetNetMode() == NM_DedicatedServer || bDead) { return; }
+	TickFootsteps(DeltaSeconds);
+
+	if (BackSpotMID)
+	{
+		// A slow heartbeat glow; white hot while it winds up and charges.
+		const float Now = GetWorld()->GetTimeSeconds();
+		const bool bHot = Now < WindupGlowUntil;
+		const float Beat = 0.5f + 0.5f * FMath::Sin(Now * (bHot ? 18.f : 3.f));
+		BackSpotMID->SetScalarParameterValue(TEXT("Strength"), bHot ? 14.f + 10.f * Beat : 4.f + 4.f * Beat);
+		BackSpotMID->SetVectorParameterValue(TEXT("Color"), bHot ? FLinearColor(1.f, 0.7f, 0.3f) : FLinearColor(1.f, 0.35f, 0.05f));
+	}
+}
+
+void ADawnRunZombie::TickFootsteps(float DeltaSeconds)
+{
+	const FVector Pos = GetActorLocation();
+	const FVector Moved = Pos - LastFootPos;
+	LastFootPos = Pos;
+	if (GetCharacterMovement()->IsFalling() || Moved.SizeSquared() > FMath::Square(300.f)) { return; }   // airborne, or a teleport/first frame
+	StrideDistance += Moved.Size2D();
+
+	const bool bHeavy = Type == EZombieType::Brute || Type == EZombieType::Boss;
+	const float Stride = (bHeavy ? 95.f : 70.f) * GetActorScale3D().X;
+	if (StrideDistance < Stride) { return; }
+	StrideDistance = 0.f;
+
+	APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	APawn* Me = PC ? PC->GetPawn() : nullptr;
+	if (!Me) { return; }
+	const float Dist = FVector::Dist(Me->GetActorLocation(), Pos);
+	if (Dist > StepHearRange) { return; }
+
+	const FVector Feet = Pos - FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	const DawnRunFeel::ESurface Surface = DawnRunFeel::SurfaceUnder(GetWorld(), Pos, this);
+	if (bHeavy)
+	{
+		// Stomps you feel: a deep thud, a puff of dust, and the camera shakes when it is close.
+		DawnRunFeel::Footstep(GetWorld(), Feet, Surface, 1.f, Type == EZombieType::Boss ? 0.5f : 0.62f);
+		DawnRunFX::Sound(GetWorld(), TEXT("S_Stomp"), Feet, 0.9f, Type == EZombieType::Boss ? 0.8f : 1.f, 3);
+		DawnRunFeel::DustPuff(GetWorld(), Feet + FVector(0, 0, 15.f), 70.f * GetActorScale3D().X);
+		if (ADawnRunCharacter* Hero = Cast<ADawnRunCharacter>(Me))
+		{
+			Hero->AddShake(FMath::GetMappedRangeValueClamped(FVector2D(300.f, 1500.f), FVector2D(Type == EZombieType::Boss ? 0.5f : 0.3f, 0.f), Dist));
+		}
+	}
+	else
+	{
+		// Shuffling, dragging steps: quieter and lower than a player's.
+		DawnRunFeel::Footstep(GetWorld(), Feet, Surface, Type == EZombieType::Runner ? 0.45f : 0.3f, Type == EZombieType::Runner ? 1.05f : 0.85f);
+	}
+}
+
 void ADawnRunZombie::MulticastAttack_Implementation()
 {
 	switch (Type)
@@ -416,7 +561,7 @@ void ADawnRunZombie::MulticastAttack_Implementation()
 	FTimerHandle Reset;
 	GetWorldTimerManager().SetTimer(Reset, FTimerDelegate::CreateWeakLambda(this, [this]()
 	{
-		if (!bDead && HeadMesh) { HeadMesh->SetRelativeLocation(FVector(8.f, 0.f, 72.f)); }
+		if (!bDead && HeadMesh) { HeadMesh->SetRelativeLocation(Type == EZombieType::Brute ? FVector(18.f, 0.f, 58.f) : FVector(8.f, 0.f, 72.f)); }
 	}), 0.2f, false);
 }
 

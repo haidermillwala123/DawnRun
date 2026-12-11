@@ -2,6 +2,7 @@
 
 #include "DawnRunCharacter.h"
 #include "DawnRunBeacon.h"
+#include "DawnRunAtmosphere.h"
 #include "DawnRunBoss.h"
 #include "DawnRunPickup.h"
 #include "DawnRunGameState.h"
@@ -234,6 +235,17 @@ void ADawnRunHUD::DrawHUD()
 			ObjectiveMarker(Obj + FVector(0, 0, Lift), Label, GS->bCureDropped ? Ice : Amber, W, H, bInZone);
 		}
 		UpdateBeacon(GS, Me);
+		if (!Atmosphere.IsValid() && Me)
+		{
+			for (TActorIterator<ADawnRunAtmosphere> It(GetWorld()); It; ++It) { Atmosphere = *It; }
+		}
+		if (!Atmosphere.IsValid() && Me)
+		{
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			Params.ObjectFlags |= RF_Transient;
+			Atmosphere = GetWorld()->SpawnActor<ADawnRunAtmosphere>(ADawnRunAtmosphere::StaticClass(), FTransform::Identity, Params);
+		}
 		DrawObjectiveChange(GS, W, H);
 		if (Me) { DrawPickupTags(Me, W, H); }
 

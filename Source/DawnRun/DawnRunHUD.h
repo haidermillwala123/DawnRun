@@ -43,4 +43,6 @@ private:
 	float ObjectiveChangedAt = -100.f;
 
 	TWeakObjectPtr<class ADawnRunBeacon> Beacon;
+	// Local lighting, fog, grade, dust and wind (see ADawnRunAtmosphere), made once the run is on screen.
+	TWeakObjectPtr<class ADawnRunAtmosphere> Atmosphere;
 };

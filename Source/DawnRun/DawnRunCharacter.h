@@ -58,6 +58,10 @@ public:
 
 	// Server.
 	void SetHero(EHero NewHero);
+
+	// Local camera shake (stomps, slams, blasts). 1 = a big hit; it decays by itself.
+	void AddShake(float Amount) { ShakeAmount = FMath::Clamp(ShakeAmount + Amount, 0.f, 1.5f); }
+	bool IsSprinting() const { return bSprinting; }
 	void SetHasCure(bool bNew) { bHasCure = bNew; }
 	void Respawn(const FVector& Where);
 	void ReduceCooldowns(float Seconds) { AbilityReadyTime -= Seconds; CurePulseReadyTime -= Seconds; }
@@ -198,6 +202,17 @@ protected:
 
 	UPROPERTY(Replicated)
 	EWeapon OtherWeapon = EWeapon::None;
+
+	// Shift: sprint (forward only, 1.45x speed). Everyone sees it, so sprinting steps sound heavier.
+	UPROPERTY(Replicated)
+	bool bSprinting = false;
+	bool bWantsSprint = false;
+
+	UFUNCTION(Server, Reliable)
+	void ServerSetSprint(bool bWants);
+
+	void SprintPressed();
+	void SprintReleased();
 
 	UPROPERTY(Replicated)
 	int32 StashMag = 0;
@@ -346,7 +361,19 @@ private:
 	void BleedOut();
 	void ApplyHeroLook();
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void Landed(const FHitResult& Hit) override;
 	float ServerNow() const;
+
+	// Game feel (every machine for steps, owner for the camera): sprint speed, footsteps by surface,
+	// head bob, sprint FOV, camera shake, dust kicked up by sprinting and landing.
+	void TickFeel(float DeltaSeconds);
+	void UpdateSprint();
+	float StepDistance = 0.f;
+	bool bLeftFoot = false;
+	float BobAmount = 0.f;
+	float ShakeAmount = 0.f;
+	float FallSpeed = 0.f;
+	FVector LastFeelPos = FVector::ZeroVector;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInputMappingContext> MappingContext;
@@ -386,6 +413,8 @@ private:
 	TObjectPtr<UInputAction> CycleAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> PickupAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> SprintAction;
 
 	// Server: the stats of the gun in hands (fire rate, range, mag, reserve cap).
 	void ApplyWeaponStats();
