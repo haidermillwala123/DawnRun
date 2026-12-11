@@ -1,6 +1,9 @@
 #include "DawnRunHUD.h"
 
 #include "DawnRunCharacter.h"
+#include "DawnRunBeacon.h"
+#include "DawnRunBoss.h"
+#include "DawnRunPickup.h"
 #include "DawnRunGameState.h"
 #include "DawnRunUI.h"
 #include "DawnRunFX.h"
@@ -17,6 +20,25 @@ namespace
 	const FLinearColor Amber(0.91f, 0.63f, 0.35f);
 	const FLinearColor Danger(0.85f, 0.15f, 0.12f);
 	const FLinearColor Dim(0.f, 0.f, 0.f, 0.55f);
+	const FLinearColor Ice(0.5f, 0.95f, 1.f);
+	const FLinearColor Good(0.35f, 1.f, 0.45f);
+	// Below the objective panel and its progress bar: screen markers never cover them.
+	constexpr float MarkerTop = 240.f;
+
+	int32 MissionOfPhase(uint8 Phase)
+	{
+		switch (ERunPhase(Phase))
+		{
+		case ERunPhase::CrashSite: return 1;
+		case ERunPhase::Keycard:   return 2;
+		case ERunPhase::Lab:       return 3;
+		case ERunPhase::Roof:      return 4;
+		case ERunPhase::Boss:      return 5;
+		default:                   return 0;
+		}
+	}
+
+	FLinearColor WithAlpha(const FLinearColor& C, float A) { return FLinearColor(C.R, C.G, C.B, C.A * A); }
 }
 
 void ADawnRunHUD::Text(const FString& S, float X, float Y, const FLinearColor& Color, float Scale, bool bCenter)
@@ -62,7 +84,7 @@ void ADawnRunHUD::Diamond(const FVector& World, const FString& Label, const FLin
 	float SX = Screen.X, SY = Screen.Y;
 	if (bBehind) { SX = W - SX; SY = H - 60.f; }
 	SX = FMath::Clamp(SX, 40.f, W - 40.f);
-	SY = FMath::Clamp(SY, 160.f, H - 60.f);
+	SY = FMath::Clamp(SY, MarkerTop, H - 60.f);
 	const float D = 9.f;
 	DrawLine(SX, SY - D, SX + D, SY, Color, 2.f);
 	DrawLine(SX + D, SY, SX, SY + D, Color, 2.f);
@@ -173,13 +195,9 @@ void ADawnRunHUD::DrawHUD()
 
 	if (GS)
 	{
-		// Top centre: sunrise clock, mission and objective.
-		const int32 Secs = FMath::CeilToInt(GS->SecondsToSunrise);
-		const bool bLate = Secs <= 60;
-		DrawRect(Dim, CX - 260.f, 14.f, 520.f, 96.f);
-		Text(FString::Printf(TEXT("SUNRISE  %d:%02d"), Secs / 60, Secs % 60), CX, 20.f, bLate ? Danger : Amber, 1.4f, true);
-		Text(GS->GetMissionTitle(), CX, 54.f, Amber, 0.9f, true);
-		Text(GS->GetObjectiveText(), CX, 78.f, OffWhite, 1.f, true);
+		// Top centre: sunrise clock, M1-M5 tracker, mission, objective, live status.
+		const float PanelBottom = DrawObjectivePanel(GS, Me, W);
+		const float BarY = PanelBottom + 10.f;
 
 		// Progress bar for timed beats.
 		const bool bB = GS->MissionVersion == 1;
@@ -192,17 +210,32 @@ void ADawnRunHUD::DrawHUD()
 		case ERunPhase::SafeRoom2: BarLabel = TEXT("REST"); break;
 		default: break;
 		}
-		if (!BarLabel.IsEmpty()) { Bar(CX, 118.f, 400.f, GS->HoldProgress, Amber, BarLabel); }
+		if (!BarLabel.IsEmpty())
+		{
+			// A hold-out bar that is not filling (nobody in the ring) shows dim.
+			const bool bStalled = (GS->Phase == ERunPhase::CrashSite || (GS->Phase == ERunPhase::Lab && (!bB || GS->bPowerOn))) && GS->InZoneCount == 0;
+			Bar(CX, BarY, 460.f, GS->HoldProgress, bStalled ? FLinearColor(0.6f, 0.45f, 0.3f) : Amber, bStalled ? BarLabel + TEXT("  (PAUSED)") : BarLabel);
+		}
 
 		// Subject Seven's health.
 		if (GS->Phase == ERunPhase::Boss)
 		{
-			Bar(CX, 118.f, 620.f, GS->BossHealthPct, Danger, FString::Printf(TEXT("SUBJECT SEVEN  -  PHASE %d"), GS->BossPhase));
+			Bar(CX, BarY, 620.f, GS->BossHealthPct, Danger, FString::Printf(TEXT("SUBJECT SEVEN  -  PHASE %d"), GS->BossPhase));
 		}
 
-		// Objective marker: a diamond projected onto the screen (clamped to the edges when off-screen).
+		// Objective marker: a pulsing diamond on screen, or an arrow on the screen edge when it is off-screen.
 		const FString Label = GS->GetObjectiveLabel();
-		if (!Label.IsEmpty() && Me) { Diamond(FVector(GS->ObjectiveLocation) + FVector(0, 0, 120.f), Label, Amber, W, H); }
+		if (!Label.IsEmpty() && Me && !FVector(GS->ObjectiveLocation).IsZero())
+		{
+			const FVector Obj = GS->ObjectiveLocation;
+			const bool bInZone = GS->ObjectiveRadius > 0.f && FVector::Dist2D(Me->GetActorLocation(), Obj) <= GS->ObjectiveRadius
+				&& FMath::Abs(Me->GetActorLocation().Z - Obj.Z) < 400.f;
+			const float Lift = GS->Phase == ERunPhase::Boss ? 320.f : 120.f;
+			ObjectiveMarker(Obj + FVector(0, 0, Lift), Label, GS->bCureDropped ? Ice : Amber, W, H, bInZone);
+		}
+		UpdateBeacon(GS, Me);
+		DrawObjectiveChange(GS, W, H);
+		if (Me) { DrawPickupTags(Me, W, H); }
 
 		const float SNow = GS->GetServerWorldTimeSeconds();
 
@@ -230,6 +263,15 @@ void ADawnRunHUD::DrawHUD()
 			const FVector S = Project(P);
 			const FString Tag = FString::Printf(TEXT("%s%s%s"), It->GetHeroInfo().Name, It->HasCure() ? TEXT("  [CURE]") : TEXT(""), It->IsDowned() ? TEXT("  DOWN") : TEXT(""));
 			Text(Tag, S.X, S.Y, It->IsDowned() ? Danger : It->GetHeroInfo().Color, 0.85f, true);
+		}
+
+		// M4: everyone else gets a marker on the cure carrier.
+		if (Me && GS->Phase == ERunPhase::Roof && !Me->HasCure())
+		{
+			for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
+			{
+				if (*It != Me && It->HasCure() && !It->IsOut()) { Diamond(It->GetActorLocation() + FVector(0, 0, 140.f), TEXT("ESCORT THE CURE"), Ice, W, H); }
+			}
 		}
 
 		// Dropped cure countdown.
@@ -315,7 +357,7 @@ void ADawnRunHUD::DrawHUD()
 	{
 		const float X = 40.f, Y = H - 190.f;
 		DrawRect(Dim, X - 10.f, Y - 6.f, 300.f, 84.f);
-		Text(FString::Printf(TEXT("%s  /  %s"), Info.Name, Info.Weapon), X, Y, Info.Color, 1.1f, false);
+		Text(FString::Printf(TEXT("%s  /  %s"), Info.Name, Info.Role), X, Y, Info.Color, 1.1f, false);
 		const float AbilityLeft = Me->GetAbilityReadyTime() - SNow;
 		Text(AbilityLeft <= 0.f ? FString::Printf(TEXT("Q  %s  READY"), Info.Ability) : FString::Printf(TEXT("Q  %s  %ds"), Info.Ability, FMath::CeilToInt(AbilityLeft)),
 			X, Y + 28.f, AbilityLeft <= 0.f ? OffWhite : FLinearColor(1, 1, 1, 0.45f), 0.95f, false);
@@ -353,7 +395,25 @@ void ADawnRunHUD::DrawHUD()
 	DrawRect(FLinearColor(1, 1, 1, 0.15f), BX, BY + 4.f, 240.f, 12.f);
 	DrawRect(HealthPct <= 0.3f ? Danger : OffWhite, BX, BY + 4.f, 240.f * HealthPct, 12.f);
 
-	// Bottom right: ammo.
+	// Bottom right: both weapon slots, then ammo for the gun in hands.
+	{
+		const float SX = W - 250.f, SY = BY - 104.f;
+		DrawRect(Dim, SX, SY, 220.f, 62.f);
+		const EWeapon InHands = Me->GetWeapon();
+		const EWeapon Other = Me->GetOtherWeapon();
+		for (uint8 Slot = 0; Slot < 2; ++Slot)
+		{
+			const bool bActive = Slot == Me->GetActiveSlot();
+			const EWeapon InSlot = bActive ? InHands : Other;
+			const float LY = SY + 6.f + Slot * 28.f;
+			FString Line;
+			if (InSlot == EWeapon::None) { Line = FString::Printf(TEXT("%d  EMPTY - FIND A GUN"), Slot + 1); }
+			else if (bActive) { Line = FString::Printf(TEXT("%d  %s"), Slot + 1, GetWeaponInfo(InSlot).Name); }
+			else { Line = FString::Printf(TEXT("%d  %s  %d/%d"), Slot + 1, GetWeaponInfo(InSlot).Name, Me->GetOtherMag(), Me->GetOtherReserve()); }
+			if (bActive) { DrawRect(WithAlpha(GetWeaponInfo(InSlot).Color, 0.25f), SX, LY - 2.f, 4.f, 24.f); }
+			Text(Line, SX + 12.f, LY, bActive ? OffWhite : FLinearColor(1, 1, 1, InSlot == EWeapon::None ? 0.3f : 0.55f), bActive ? 0.95f : 0.8f, false);
+		}
+	}
 	DrawRect(Dim, W - 250.f, BY - 34.f, 220.f, 62.f);
 	const bool bLow = Me->GetAmmoInMag() <= 6;
 	Text(FString::Printf(TEXT("%d"), Me->GetAmmoInMag()), W - 160.f, BY - 30.f, bLow ? Danger : OffWhite, 2.f, true);
@@ -368,7 +428,9 @@ void ADawnRunHUD::DrawHUD()
 	}
 	else if (Me->GetAmmoInMag() == 0)
 	{
-		Text(TEXT("OUT OF AMMO - FIND AN AMBER BOX"), CX, CY + 40.f, Danger, 1.f, true);
+		Text(Me->GetOtherWeapon() != EWeapon::None && Me->GetOtherMag() + Me->GetOtherReserve() > 0
+			? TEXT("OUT OF AMMO - SWITCH GUNS (1 / 2) OR FIND A GLOWING AMBER BOX")
+			: TEXT("OUT OF AMMO - FIND A GLOWING AMBER BOX"), CX, CY + 40.f, Danger, 1.f, true);
 	}
 
 	// Downed and revive prompts.
@@ -391,4 +453,296 @@ void ADawnRunHUD::DrawHUD()
 	{
 		Text(TEXT("HOLD F TO REVIVE"), CX, H * 0.64f, Amber, 1.2f, true);
 	}
+}
+
+// ---------- Objectives ----------
+
+float ADawnRunHUD::DrawObjectivePanel(ADawnRunGameState* GS, ADawnRunCharacter* Me, float W)
+{
+	const float CX = W * 0.5f;
+	const float Now = GetWorld()->GetTimeSeconds();
+	const float Top = 14.f, PanelH = 150.f;
+
+	FLinearColor StatusColor = OffWhite;
+	const FString Objective = GS->GetObjectiveText();
+	const FString Status = StatusLine(GS, Me, StatusColor);
+
+	// Wide enough for the longest line.
+	UFont* Font = GEngine->GetLargeFont();
+	float OW = 0.f, OH = 0.f, SW = 0.f, SH = 0.f;
+	GetTextSize(Objective, OW, OH, Font, 1.15f);
+	GetTextSize(Status, SW, SH, Font, 0.95f);
+	const float PanelW = FMath::Clamp(FMath::Max(OW, SW) + 60.f, 560.f, W - 80.f);
+	DrawRect(Dim, CX - PanelW * 0.5f, Top, PanelW, PanelH);
+	DrawRect(Amber, CX - PanelW * 0.5f, Top, PanelW, 3.f);
+
+	// Clock.
+	const int32 Secs = FMath::CeilToInt(GS->SecondsToSunrise);
+	Text(FString::Printf(TEXT("SUNRISE  %d:%02d"), Secs / 60, Secs % 60), CX, Top + 6.f, Secs <= 60 ? Danger : Amber, 1.3f, true);
+
+	// Mission tracker: M1..M5. Done = filled amber, current = pulsing outline, ahead = dim.
+	const int32 Mission = GS->MissionNumber();
+	int32 Done = GS->IsRest() ? Mission : Mission - 1;
+	if (GS->Phase == ERunPhase::Escape) { Done = 5; }
+	if (GS->Phase == ERunPhase::Won) { Done = 5; }
+	const float ChipW = 70.f, ChipH = 20.f, ChipGap = 8.f;
+	const float X0 = CX - (ADawnRunGameState::NumMissions * ChipW + (ADawnRunGameState::NumMissions - 1) * ChipGap) * 0.5f;
+	const float ChipY = Top + 40.f;
+	for (int32 i = 0; i < ADawnRunGameState::NumMissions; ++i)
+	{
+		const float X = X0 + i * (ChipW + ChipGap);
+		const bool bDone = i < Done;
+		const bool bCur = !bDone && !GS->IsRest() && i == Mission - 1 && !GS->IsRunOver();
+		const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 5.f);
+		if (bDone) { DrawRect(WithAlpha(Amber, 0.55f), X, ChipY, ChipW, ChipH); }
+		else if (bCur) { DrawRect(WithAlpha(OffWhite, 0.12f + 0.12f * Pulse), X, ChipY, ChipW, ChipH); }
+		else { DrawRect(FLinearColor(1, 1, 1, 0.06f), X, ChipY, ChipW, ChipH); }
+		if (bCur)
+		{
+			const FLinearColor E = WithAlpha(OffWhite, 0.6f + 0.4f * Pulse);
+			DrawLine(X, ChipY, X + ChipW, ChipY, E, 2.f);
+			DrawLine(X + ChipW, ChipY, X + ChipW, ChipY + ChipH, E, 2.f);
+			DrawLine(X + ChipW, ChipY + ChipH, X, ChipY + ChipH, E, 2.f);
+			DrawLine(X, ChipY + ChipH, X, ChipY, E, 2.f);
+		}
+		const FString ChipText = bDone ? FString::Printf(TEXT("M%d  OK"), i + 1) : FString::Printf(TEXT("M%d"), i + 1);
+		Text(ChipText, X + ChipW * 0.5f, ChipY + 1.f, bDone ? FLinearColor(0.08f, 0.06f, 0.04f) : (bCur ? OffWhite : FLinearColor(1, 1, 1, 0.35f)), 0.7f, true);
+	}
+
+	Text(GS->GetMissionTitle(), CX, Top + 66.f, Amber, 0.95f, true);
+	Text(Objective, CX, Top + 90.f, OffWhite, 1.15f, true);
+	if (!Status.IsEmpty()) { Text(Status, CX, Top + 120.f, StatusColor, 0.95f, true); }
+	return Top + PanelH;
+}
+
+FString ADawnRunHUD::StatusLine(ADawnRunGameState* GS, ADawnRunCharacter* Me, FLinearColor& OutColor) const
+{
+	OutColor = OffWhite;
+	if (GS->bCureDropped || GS->IsRunOver()) { return FString(); }
+	const bool bB = GS->MissionVersion == 1;
+	const float Blink = 0.55f + 0.45f * FMath::Sin(GetWorld()->GetTimeSeconds() * 6.f);
+	const int32 In = GS->InZoneCount;
+	const int32 All = FMath::Max(1, GS->StandingPlayers);
+
+	auto HoldStatus = [&](const TCHAR* What) -> FString
+	{
+		if (In == 0) { OutColor = WithAlpha(Danger, Blink); return TEXT("PAUSED - NOBODY IN THE RING. GET IN IT!"); }
+		OutColor = Good;
+		return FString::Printf(TEXT("IN THE RING  %d/%d   -   %s"), In, All, What);
+	};
+
+	switch (GS->Phase)
+	{
+	case ERunPhase::CrashSite:
+		if (!bB) { return HoldStatus(TEXT("MORE PLAYERS, FASTER LINK")); }
+		OutColor = In >= All ? Good : Amber;
+		return FString::Printf(TEXT("AT THE DOORS  %d/%d   -   THE WHOLE SQUAD MUST GET THERE"), In, All);
+
+	case ERunPhase::Keycard:
+		return bB ? TEXT("DORSEY IS THE ARMORED BRUTE - SHOOT HIS BACK, THEN GRAB THE BLUE KEYCARD")
+			: TEXT("FOLLOW THE MARKER - THE KEYCARD GLOWS BLUE");
+
+	case ERunPhase::Lab:
+		if (bB && !GS->bPowerOn)
+		{
+			const bool bNear = Me && FVector::Dist(Me->GetActorLocation(), FVector(GS->ObjectiveLocation)) <= FMath::Max(GS->ObjectiveRadius, 300.f);
+			OutColor = bNear ? Good : Amber;
+			return bNear ? FString::Printf(TEXT("HOLD F AT THE SWITCH  %d%%"), FMath::RoundToInt(GS->HoldProgress * 100.f))
+				: FString(TEXT("FIND THE POWER SWITCH - FOLLOW THE MARKER"));
+		}
+		return HoldStatus(TEXT("MORE PLAYERS, FASTER SEAL"));
+
+	case ERunPhase::Roof:
+		if (Me && Me->HasCure())
+		{
+			OutColor = Ice;
+			return TEXT("YOU CARRY THE CURE - GET INTO THE RING ON THE ROOF   (G PULSE   T PASS)");
+		}
+		for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
+		{
+			if (It->HasCure()) { OutColor = Ice; return FString::Printf(TEXT("ESCORT %s TO THE ROOF - ONLY THE CARRIER COUNTS"), It->GetHeroInfo().Name); }
+		}
+		return FString();
+
+	case ERunPhase::SafeRoom1:
+	case ERunPhase::SafeRoom2:
+		OutColor = Good;
+		return FString::Printf(TEXT("NEXT MISSION IN %ds   -   SUPPLIES AND A GUN AT THE MARKER"), FMath::Max(0, FMath::CeilToInt((1.f - GS->HoldProgress) * 25.f)));
+
+	case ERunPhase::Boss:
+	{
+		const ADawnRunBoss* Boss = nullptr;
+		for (TActorIterator<ADawnRunBoss> It(GetWorld()); It; ++It) { if (!It->IsDead()) { Boss = *It; break; } }
+		if (Boss && Boss->IsWeakPointOpen()) { OutColor = WithAlpha(Good, Blink); return TEXT("WEAK POINT OPEN - SHOOT THE GLOWING BACK!"); }
+		if (GS->BossPhase <= 1) { OutColor = Amber; return TEXT("BREAK ITS ARMOR - STICKY BOMBS AND SHOTGUNS"); }
+		if (GS->BossPhase == 2) { OutColor = Amber; return TEXT("THIN THE SWARM, STAY OFF THE STEAM VENTS, HIT ITS BACK"); }
+		OutColor = Amber;
+		return TEXT("GET BEHIND IT - THE BACK OPENS EVERY FEW SECONDS");
+	}
+
+	case ERunPhase::Escape:
+		OutColor = In >= All ? Good : Amber;
+		return FString::Printf(TEXT("ON THE PAD  %d/%d   -   EVERYONE STANDING, WITH THE CURE"), In, All);
+
+	default:
+		return FString();
+	}
+}
+
+void ADawnRunHUD::ObjectiveMarker(const FVector& World, const FString& Label, const FLinearColor& Color, float W, float H, bool bInZone)
+{
+	const APawn* Me = GetOwningPawn();
+	if (!Me) { return; }
+	const float Now = GetWorld()->GetTimeSeconds();
+	const FVector Eye = Me->GetPawnViewLocation();
+	const FVector To = World - Eye;
+	const int32 Meters = FMath::RoundToInt(To.Size() / 100.f);
+	const FString Caption = bInZone ? FString::Printf(TEXT("%s  -  YOU ARE IN THE ZONE"), *Label) : FString::Printf(TEXT("%s  %dm"), *Label, Meters);
+	const FLinearColor C = bInZone ? Good : Color;
+
+	const FRotator View = Me->GetControlRotation();
+	const bool bBehind = FVector::DotProduct(To, View.Vector()) <= 0.f;
+	const FVector Screen = Project(World);
+	const float Margin = 70.f;
+	const bool bOffScreen = bBehind || Screen.X < Margin || Screen.X > W - Margin || Screen.Y < MarkerTop || Screen.Y > H - Margin;
+
+	if (!bOffScreen)
+	{
+		// Pulsing double diamond.
+		const float D = 12.f + 3.f * FMath::Sin(Now * 5.f);
+		for (const float S : { D, D + 6.f })
+		{
+			const float T = S == D ? 3.f : 1.5f;
+			DrawLine(Screen.X, Screen.Y - S, Screen.X + S, Screen.Y, C, T);
+			DrawLine(Screen.X + S, Screen.Y, Screen.X, Screen.Y + S, C, T);
+			DrawLine(Screen.X, Screen.Y + S, Screen.X - S, Screen.Y, C, T);
+			DrawLine(Screen.X - S, Screen.Y, Screen.X, Screen.Y - S, C, T);
+		}
+		Text(Caption, Screen.X, Screen.Y + D + 12.f, C, 1.f, true);
+		return;
+	}
+
+	// Off-screen: an arrow on the screen edge, pointing the way to turn.
+	const FVector Local = View.UnrotateVector(To);   // X forward, Y right, Z up
+	FVector2D Dir = FVector2D(Local.Y, -Local.Z).GetSafeNormal();
+	if ((bBehind && FMath::Abs(Local.Y) < 1.f) || Dir.IsNearlyZero()) { Dir = FVector2D(0.f, 1.f); }
+	const FVector2D Centre(W * 0.5f, (H + MarkerTop) * 0.5f);
+	const float HalfW = W * 0.5f - Margin, HalfH = (H - MarkerTop) * 0.5f - Margin;
+	const float T = FMath::Min(Dir.X != 0.f ? HalfW / FMath::Abs(Dir.X) : 1e6f, Dir.Y != 0.f ? HalfH / FMath::Abs(Dir.Y) : 1e6f);
+	const FVector2D Pos = Centre + Dir * T;
+	const FVector2D Perp(-Dir.Y, Dir.X);
+	const float Bob = 4.f * FMath::Sin(Now * 6.f);
+	const FVector2D Tip = Pos + Dir * (18.f + Bob);
+	const FVector2D L = Pos - Dir * 6.f + Perp * 14.f;
+	const FVector2D R = Pos - Dir * 6.f - Perp * 14.f;
+	DrawLine(Tip.X, Tip.Y, L.X, L.Y, C, 3.f);
+	DrawLine(L.X, L.Y, R.X, R.Y, C, 3.f);
+	DrawLine(R.X, R.Y, Tip.X, Tip.Y, C, 3.f);
+	const FVector2D TextAt = Pos - Dir * 40.f;
+	Text(Caption, FMath::Clamp(TextAt.X, 160.f, W - 160.f), FMath::Clamp(TextAt.Y - 10.f, MarkerTop, H - 40.f), C, 0.9f, true);
+}
+
+void ADawnRunHUD::DrawObjectiveChange(ADawnRunGameState* GS, float W, float H)
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	const FString Objective = GS->GetObjectiveText();
+	if (Objective != SeenObjective)
+	{
+		// The first objective of the run is the start, not a change.
+		if (!SeenObjective.IsEmpty() && !GS->IsRunOver())
+		{
+			ObjectiveChangedAt = Now;
+			CompletedMission = uint8(GS->Phase) != SeenPhase ? MissionOfPhase(SeenPhase) : 0;
+			DawnRunFX::Sound2D(GetWorld(), CompletedMission > 0 ? TEXT("S_UI_Kill") : TEXT("S_Ping"), 0.9f, CompletedMission > 0 ? 0.8f : 1.f);
+		}
+		SeenObjective = Objective;
+		SeenPhase = uint8(GS->Phase);
+	}
+
+	const float Age = Now - ObjectiveChangedAt;
+	const float Length = 4.5f;
+	// The dropped-cure countdown has its own banner in the same place.
+	if (Age >= Length || GS->IsRunOver() || GS->bCureDropped) { return; }
+	const float A = FMath::Clamp(Age / 0.25f, 0.f, 1.f) * FMath::Clamp((Length - Age) / 1.f, 0.f, 1.f);
+	const float CX = W * 0.5f;
+	float Y = H * 0.33f;
+	const float BoxH = CompletedMission > 0 ? 150.f : 96.f;
+	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.6f * A), CX - 420.f, Y - 10.f, 840.f, BoxH);
+	if (CompletedMission > 0)
+	{
+		Text(FString::Printf(TEXT("M%d COMPLETE"), CompletedMission), CX, Y, WithAlpha(Amber, A), 1.8f, true);
+		Y += 50.f;
+	}
+	Text(TEXT("NEW OBJECTIVE"), CX, Y, FLinearColor(1, 1, 1, 0.6f * A), 0.9f, true);
+	Text(Objective, CX, Y + 24.f, WithAlpha(OffWhite, A), 1.3f, true);
+	if (CompletedMission > 0 && CompletedMission < 5)
+	{
+		Text(TEXT("A GUN AND AMMO WERE LEFT WHERE YOU FINISHED"), CX, Y + 62.f, WithAlpha(Good, A), 0.9f, true);
+	}
+}
+
+void ADawnRunHUD::DrawPickupTags(ADawnRunCharacter* Me, float W, float H)
+{
+	const FVector Eye = Me->GetPawnViewLocation();
+	const FVector Fwd = Me->GetControlRotation().Vector();
+	auto Tag = [&](const FVector& At, const FString& S, const FLinearColor& C, float MaxDist, float Scale)
+	{
+		const FVector To = At - Eye;
+		const float Dist = To.Size();
+		if (Dist > MaxDist || FVector::DotProduct(To, Fwd) <= 0.f) { return; }
+		const FVector P = Project(At);
+		if (P.X < 0.f || P.X > W || P.Y < 0.f || P.Y > H) { return; }
+		const float Fade = FMath::Clamp((MaxDist - Dist) / (MaxDist * 0.3f), 0.f, 1.f);
+		Text(FString::Printf(TEXT("%s  %dm"), *S, FMath::RoundToInt(Dist / 100.f)), P.X, P.Y, WithAlpha(C, Fade), Scale, true);
+	};
+
+	for (TActorIterator<ADawnRunPickup> It(GetWorld()); It; ++It)
+	{
+		Tag(It->GetActorLocation() + FVector(0, 0, 45.f), It->GetLabel(), It->GetGlowColor(), 1400.f, 0.75f);
+	}
+	for (TActorIterator<ADawnRunWeaponPickup> It(GetWorld()); It; ++It)
+	{
+		const FWeaponInfo& Info = GetWeaponInfo(It->GetWeapon());
+		Tag(It->GetActorLocation() + FVector(0, 0, 50.f), Info.Name, Info.Color, 2500.f, 0.85f);
+	}
+
+	// Within reach of a gun: the E prompt, and what it costs.
+	if (Me->IsOut()) { return; }
+	if (const ADawnRunWeaponPickup* Gun = Me->FindWeaponPickup())
+	{
+		const EWeapon Found = Gun->GetWeapon();
+		const FWeaponInfo& Info = GetWeaponInfo(Found);
+		const float CX = W * 0.5f, Y = H * 0.5f + 70.f;
+		FString Sub;
+		if (Found == Me->GetWeapon() || Found == Me->GetOtherWeapon()) { Sub = TEXT("(TAKES ITS AMMO)"); }
+		else if (Me->GetOtherWeapon() == EWeapon::None) { Sub = TEXT("(GOES IN YOUR FREE SLOT)"); }
+		else { Sub = FString::Printf(TEXT("(DROPS YOUR %s)"), Me->GetWeaponInfo().Name); }
+		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.55f), CX - 220.f, Y - 6.f, 440.f, 56.f);
+		Text(FString::Printf(TEXT("E  PICK UP %s"), Info.Name), CX, Y, Info.Color, 1.15f, true);
+		Text(Sub, CX, Y + 28.f, FLinearColor(1, 1, 1, 0.6f), 0.8f, true);
+	}
+}
+
+void ADawnRunHUD::UpdateBeacon(ADawnRunGameState* GS, ADawnRunCharacter* Me)
+{
+	const bool bWanted = GS && Me && !GS->IsRunOver() && GS->CutsceneId.IsNone()
+		&& !GS->GetObjectiveLabel().IsEmpty() && !FVector(GS->ObjectiveLocation).IsZero();
+	if (!bWanted)
+	{
+		if (Beacon.IsValid()) { Beacon->Hide(); }
+		return;
+	}
+	if (!Beacon.IsValid())
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Params.ObjectFlags |= RF_Transient;
+		Beacon = GetWorld()->SpawnActor<ADawnRunBeacon>(ADawnRunBeacon::StaticClass(), FTransform::Identity, Params);
+		if (!Beacon.IsValid()) { return; }
+	}
+	const FVector Where = GS->ObjectiveLocation;
+	const float R = GS->ObjectiveRadius;
+	const FVector MeLoc = Me->GetActorLocation();
+	const bool bInside = R > 0.f && FVector::Dist2D(MeLoc, Where) <= R && FMath::Abs(MeLoc.Z - Where.Z) < 400.f;
+	Beacon->Show(Where, R, GS->bCureDropped ? Ice : Amber, GS->Phase != ERunPhase::Boss, bInside);
 }

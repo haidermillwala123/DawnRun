@@ -227,6 +227,7 @@ void ADawnRunGameMode::StartPlay()
 
 	SetPhase(ERunPhase::CrashSite);
 	RefillPickups();
+	SpawnFoundWeapons(3);
 }
 
 // ---------- Missions ----------
@@ -256,10 +257,8 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 			if (bB)
 			{
 				// Dorsey turned: a Brute that carries the keycard.
-				FActorSpawnParameters Params;
-				Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-				Dorsey = GetWorld()->SpawnActor<ADawnRunZombie>(KeySpot->GetActorLocation() + FVector(0, 0, 160.f), FRotator::ZeroRotator, Params);
-				if (Dorsey.IsValid()) { Dorsey->InitType(EZombieType::Brute); Dorsey->bDropsKeycard = true; }
+				Dorsey = SpawnZombieAt(ADawnRunZombie::StaticClass(), KeySpot->GetActorLocation(), FRotator::ZeroRotator, EZombieType::Brute, true);
+				if (Dorsey.IsValid()) { Dorsey->bDropsKeycard = true; }
 				else { ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Keycard, KeySpot->GetActorLocation() + FVector(0, 0, 60)); }
 			}
 			else
@@ -278,8 +277,9 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 		{
 			ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Ammo, Drop->GetActorLocation() + FVector(0, -60, 60));
 			ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Medkit, Drop->GetActorLocation() + FVector(0, 60, 60));
+			ADawnRunWeaponPickup::SpawnWeapon(GetWorld(), ADawnRunWeaponPickup::RandomFoundWeapon(), Drop->GetActorLocation() + FVector(90, 0, 60));
 		}
-		PushAlert(TEXT("SAFE ROOM. NO SPAWNS FOR 25 SECONDS."));
+		PushAlert(TEXT("SAFE ROOM. NO SPAWNS FOR 25 SECONDS. GRAB THE GUN AND SUPPLIES."));
 		break;
 
 	case ERunPhase::Lab:
@@ -309,12 +309,9 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 	case ERunPhase::Boss:
 		if (BossSpot.IsValid())
 		{
-			FActorSpawnParameters Params;
-			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-			Boss = GetWorld()->SpawnActor<ADawnRunBoss>(BossSpot->GetActorLocation() + FVector(0, 0, 260.f), FRotator(0.f, 180.f, 0.f), Params);
+			Boss = Cast<ADawnRunBoss>(SpawnZombieAt(ADawnRunBoss::StaticClass(), BossSpot->GetActorLocation(), FRotator(0.f, 180.f, 0.f), EZombieType::Boss, true));
 			if (Boss.IsValid())
 			{
-				Boss->InitType(EZombieType::Boss);
 				// 30x a Walker, scaled by difficulty (GAME_DESIGN section 7).
 				Boss->SetMaxHealth(30.f * 75.f * GetDifficultyInfo(Difficulty).BossHealth);
 				GS->BossHealthPct = 1.f;
@@ -351,21 +348,30 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 void ADawnRunGameMode::RefreshObjective()
 {
 	ADawnRunGameState* GS = RunState();
+	GS->ObjectiveRadius = 0.f;
 	if (GS->bCureDropped) { GS->ObjectiveLocation = GS->CureLocation; return; }
 	const bool bB = GS->MissionVersion == 1;
 	const ADawnRunMarker* Where = nullptr;
+	bool bZone = false;   // players must stand inside Where->Radius
 	switch (GS->Phase)
 	{
-	case ERunPhase::CrashSite: Where = bB ? Doors.Get() : Wreck.Get(); break;
+	case ERunPhase::CrashSite: Where = bB ? Doors.Get() : Wreck.Get(); bZone = true; break;
 	case ERunPhase::Keycard:   Where = KeySpot.Get(); break;
-	case ERunPhase::Lab:       Where = (bB && !GS->bPowerOn) ? PowerSwitch.Get() : Lab.Get(); break;
-	case ERunPhase::Roof:      Where = Roof.Get(); break;
-	case ERunPhase::Escape:    Where = Helipad.Get(); break;
+	case ERunPhase::Lab:
+		if (bB && !GS->bPowerOn) { Where = PowerSwitch.Get(); GS->ObjectiveRadius = PowerSwitchRange; }
+		else { Where = Lab.Get(); bZone = true; }
+		break;
+	case ERunPhase::Roof:      Where = Roof.Get(); bZone = true; break;
+	case ERunPhase::Escape:    Where = Helipad.Get(); bZone = true; break;
 	case ERunPhase::SafeRoom1:
 	case ERunPhase::SafeRoom2: Where = NearestMarker(EMarkerKind::SafeDrop, SquadCentre()); break;
 	default: break;
 	}
-	if (Where) { GS->ObjectiveLocation = Where->GetActorLocation(); }
+	if (Where)
+	{
+		GS->ObjectiveLocation = Where->GetActorLocation();
+		if (bZone) { GS->ObjectiveRadius = Where->Radius; }
+	}
 }
 
 int32 ADawnRunGameMode::CountInZone(const ADawnRunMarker* Zone, const TArray<ADawnRunCharacter*>& Players) const
@@ -387,6 +393,21 @@ void ADawnRunGameMode::TickMission(float DeltaSeconds, const TArray<ADawnRunChar
 	int32 Standing = 0;
 	for (ADawnRunCharacter* P : Players) { Standing += P->IsOut() ? 0 : 1; }
 
+	// For the HUD: how many of the standing squad are inside the current objective zone.
+	GS->StandingPlayers = Standing;
+	{
+		const ADawnRunMarker* Zone = nullptr;
+		switch (GS->Phase)
+		{
+		case ERunPhase::CrashSite: Zone = bB ? Doors.Get() : Wreck.Get(); break;
+		case ERunPhase::Lab:       Zone = (bB && !GS->bPowerOn) ? nullptr : Lab.Get(); break;
+		case ERunPhase::Roof:      Zone = Roof.Get(); break;
+		case ERunPhase::Escape:    Zone = Helipad.Get(); break;
+		default: break;
+		}
+		GS->InZoneCount = Zone ? CountInZone(Zone, Players) : 0;
+	}
+
 	// A hold-out fills faster with more hands, but one player can do it.
 	auto Hold = [&](const ADawnRunMarker* Zone, float Seconds) -> bool
 	{
@@ -400,6 +421,7 @@ void ADawnRunGameMode::TickMission(float DeltaSeconds, const TArray<ADawnRunChar
 	case ERunPhase::CrashSite:
 		if (bB ? (Standing > 0 && CountInZone(Doors.Get(), Players) >= Standing) : Hold(Wreck.Get(), 60.f))
 		{
+			if (const ADawnRunMarker* Done = bB ? Doors.Get() : Wreck.Get()) { DropMissionReward(Done->GetActorLocation()); }
 			ValeSay(TEXT("This is Dr. Vale. I hear you. The lab keycard was on Dorsey, my security chief."));
 			SetPhase(ERunPhase::Keycard);
 		}
@@ -407,6 +429,14 @@ void ADawnRunGameMode::TickMission(float DeltaSeconds, const TArray<ADawnRunChar
 
 	case ERunPhase::Keycard:
 		if (Dorsey.IsValid() && !Dorsey->IsDead()) { GS->ObjectiveLocation = Dorsey->GetActorLocation(); }
+		else
+		{
+			// Follow the keycard itself (it can be dropped anywhere Dorsey died).
+			for (TActorIterator<ADawnRunPickup> It(GetWorld()); It; ++It)
+			{
+				if (It->GetPickupType() == EPickupType::Keycard) { GS->ObjectiveLocation = It->GetActorLocation(); break; }
+			}
+		}
 		break;
 
 	case ERunPhase::SafeRoom1:
@@ -423,7 +453,7 @@ void ADawnRunGameMode::TickMission(float DeltaSeconds, const TArray<ADawnRunChar
 			for (ADawnRunCharacter* P : Players)
 			{
 				bWorking |= PowerSwitch.IsValid() && !P->IsOut() && (P->IsInteracting() || DevMode())
-					&& FVector::Dist(P->GetActorLocation(), PowerSwitch->GetActorLocation()) < 300.f;
+					&& FVector::Dist(P->GetActorLocation(), PowerSwitch->GetActorLocation()) < PowerSwitchRange;
 			}
 			PowerProgress = bWorking ? PowerProgress + DeltaSeconds / 3.f : FMath::Max(0.f, PowerProgress - DeltaSeconds);
 			GS->HoldProgress = FMath::Min(1.f, PowerProgress);
@@ -437,6 +467,7 @@ void ADawnRunGameMode::TickMission(float DeltaSeconds, const TArray<ADawnRunChar
 		}
 		else if (Hold(Lab.Get(), bB ? 60.f : 90.f))
 		{
+			if (Lab.IsValid()) { DropMissionReward(Lab->GetActorLocation()); }
 			SetPhase(ERunPhase::Roof);
 		}
 		break;
@@ -444,8 +475,17 @@ void ADawnRunGameMode::TickMission(float DeltaSeconds, const TArray<ADawnRunChar
 	case ERunPhase::Roof:
 		if (ADawnRunCharacter* C = CureCarrier())
 		{
-			if (Roof.IsValid() && CountInZone(Roof.Get(), { C }) > 0) { SetPhase(ERunPhase::SafeRoom2); }
+			if (Roof.IsValid() && CountInZone(Roof.Get(), { C }) > 0)
+			{
+				DropMissionReward(Roof->GetActorLocation());
+				SetPhase(ERunPhase::SafeRoom2);
+			}
 		}
+		break;
+
+	case ERunPhase::Boss:
+		// The marker rides on Subject Seven.
+		if (Boss.IsValid() && !Boss->IsDead()) { GS->ObjectiveLocation = Boss->GetActorLocation(); }
 		break;
 
 	case ERunPhase::Escape:
@@ -807,6 +847,13 @@ void ADawnRunGameMode::OnZombieKilled(ADawnRunZombie* Zombie, AController* Kille
 		K->AddUltCharge(0.04f);
 	}
 
+	// Brutes (not Dorsey, he has the keycard) sometimes leave a gun behind.
+	if (Zombie && !Zombie->bDropsKeycard && Zombie->GetZombieType() == EZombieType::Brute && FMath::FRand() < 0.5f)
+	{
+		ADawnRunWeaponPickup::SpawnWeapon(GetWorld(), ADawnRunWeaponPickup::RandomFoundWeapon(), Zombie->GetActorLocation());
+		PushAlert(TEXT("THE BRUTE DROPPED A GUN"));
+	}
+
 	if (Zombie && Zombie->bDropsKeycard)
 	{
 		ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Keycard, Zombie->GetActorLocation() + FVector(0, 0, -20.f));
@@ -819,9 +866,22 @@ void ADawnRunGameMode::OnZombieKilled(ADawnRunZombie* Zombie, AController* Kille
 	}
 }
 
-void ADawnRunGameMode::OnKeycardTaken(ADawnRunCharacter*)
+void ADawnRunGameMode::OnZombieRecycled(ADawnRunZombie* Zombie)
 {
-	if (RunState()->Phase == ERunPhase::Keycard) { SetPhase(ERunPhase::SafeRoom1); }
+	if (Zombie && Zombie->bDropsKeycard && RunState()->Phase == ERunPhase::Keycard && KeySpot.IsValid())
+	{
+		ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Keycard, KeySpot->GetActorLocation() + FVector(0, 0, 60));
+		PushAlert(TEXT("DORSEY IS GONE. HIS KEYCARD IS BACK AT THE MARKER."));
+	}
+}
+
+void ADawnRunGameMode::OnKeycardTaken(ADawnRunCharacter* Player)
+{
+	if (RunState()->Phase == ERunPhase::Keycard)
+	{
+		if (Player) { DropMissionReward(Player->GetActorLocation()); }
+		SetPhase(ERunPhase::SafeRoom1);
+	}
 }
 
 void ADawnRunGameMode::OnScream(ADawnRunZombie* Screamer)
@@ -879,11 +939,12 @@ void ADawnRunGameMode::OnLiftHalfway(const FVector& Hatch)
 	// Zombies drop in through the roof hatch, straight onto the cage.
 	for (int32 i = 0; i < 4; ++i)
 	{
-		FActorSpawnParameters Params;
-		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-		if (ADawnRunZombie* Z = GetWorld()->SpawnActor<ADawnRunZombie>(Hatch + FVector(FMath::FRandRange(-120.f, 120.f), FMath::FRandRange(-120.f, 120.f), i * 120.f), FRotator::ZeroRotator, Params))
+		// Dropped from the hatch on purpose: no navmesh snap (they fall onto the cage), just the right size from the start.
+		const FTransform Xf(Hatch + FVector(FMath::FRandRange(-120.f, 120.f), FMath::FRandRange(-120.f, 120.f), i * 120.f));
+		if (ADawnRunZombie* Z = GetWorld()->SpawnActorDeferred<ADawnRunZombie>(ADawnRunZombie::StaticClass(), Xf, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn))
 		{
 			Z->InitType(i == 0 ? EZombieType::Runner : EZombieType::Walker);
+			Z->FinishSpawning(Xf);
 		}
 	}
 }
@@ -1025,23 +1086,56 @@ ADawnRunZombie* ADawnRunGameMode::SpawnZombie(const FVector& Near, EZombieType T
 	if (Good.Num() == 0) { Good = SameLevel.Num() > 0 ? SameLevel : Spots; }
 
 	ADawnRunMarker* Spot = Good[FMath::RandRange(0, Good.Num() - 1)];
-	const FVector Jitter(FMath::FRandRange(-150.f, 150.f), FMath::FRandRange(-150.f, 150.f), 0.f);
-	FActorSpawnParameters Params;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding;
-	ADawnRunZombie* Z = GetWorld()->SpawnActor<ADawnRunZombie>(Spot->GetActorLocation() + Jitter + FVector(0, 0, Type == EZombieType::Brute ? 160 : 100), FRotator::ZeroRotator, Params);
-	if (Z) { Z->InitType(Type); }
-	return Z;
+	FVector Where = Spot->GetActorLocation() + FVector(FMath::FRandRange(-150.f, 150.f), FMath::FRandRange(-150.f, 150.f), 0.f);
+
+	// The jitter must not carry the spawn through a wall into the next room.
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(DawnRunSpawnJitter), false);
+	const FVector Up(0, 0, 60.f);
+	if (GetWorld()->LineTraceSingleByChannel(Hit, Spot->GetActorLocation() + Up, Where + Up, ECC_WorldStatic, Params))
+	{
+		Where = Spot->GetActorLocation();
+	}
+	return SpawnZombieAt(ADawnRunZombie::StaticClass(), Where, FRotator::ZeroRotator, Type, false);
+}
+
+ADawnRunZombie* ADawnRunGameMode::SpawnZombieAt(TSubclassOf<ADawnRunZombie> Class, FVector Where, const FRotator& Rotation, EZombieType Type, bool bAlwaysSpawn)
+{
+	if (!*Class) { return nullptr; }
+
+	// Snap onto the navmesh. Navmesh points sit at least an agent radius away from walls, so the capsule
+	// does not start inside one (depenetration out of a 30 cm wall can pop it out on the far side).
+	const float HalfHeight = 90.f * ADawnRunZombie::ScaleFor(Type);
+	FVector Feet = Where;
+	if (UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()))
+	{
+		FNavLocation OnNav;
+		if (Nav->ProjectPointToNavigation(Where, OnNav, FVector(250.f, 250.f, 400.f))) { Feet = OnNav.Location; }
+	}
+	const FTransform Xf(Rotation, Feet + FVector(0, 0, HalfHeight + 10.f));
+
+	// Deferred, so the type (and its body scale) is set before the spawn collision check runs.
+	const ESpawnActorCollisionHandlingMethod Handling = bAlwaysSpawn
+		? ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn
+		: ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding;
+	ADawnRunZombie* Z = GetWorld()->SpawnActorDeferred<ADawnRunZombie>(Class, Xf, nullptr, nullptr, Handling);
+	if (!Z) { return nullptr; }
+	Z->InitType(Type);
+	// Same transform as the deferred spawn, so FinishSpawning keeps the scale InitType just set.
+	Z->FinishSpawning(Xf);
+	return IsValid(Z) && !Z->IsActorBeingDestroyed() ? Z : nullptr;
 }
 
 void ADawnRunGameMode::RefillPickups()
 {
-	TArray<ADawnRunPickup*> Existing;
+	TArray<AActor*> Existing;
 	for (TActorIterator<ADawnRunPickup> It(GetWorld()); It; ++It) { Existing.Add(*It); }
+	for (TActorIterator<ADawnRunWeaponPickup> It(GetWorld()); It; ++It) { Existing.Add(*It); }
 
 	for (ADawnRunMarker* Spot : Markers(EMarkerKind::PickupSpot))
 	{
 		bool bTaken = false;
-		for (ADawnRunPickup* P : Existing)
+		for (AActor* P : Existing)
 		{
 			if (FVector::Dist(P->GetActorLocation(), Spot->GetActorLocation()) < 150.f) { bTaken = true; break; }
 		}
@@ -1049,6 +1143,49 @@ void ADawnRunGameMode::RefillPickups()
 
 		ADawnRunPickup::SpawnTyped(GetWorld(), FMath::FRand() < 0.6f ? EPickupType::Ammo : EPickupType::Medkit, Spot->GetActorLocation() + FVector(0, 0, 60));
 	}
+
+	// Keep a couple of guns somewhere on the map to find.
+	if (CountWeaponPickups() < 2) { SpawnFoundWeapons(1); }
+}
+
+int32 ADawnRunGameMode::CountWeaponPickups() const
+{
+	int32 N = 0;
+	for (TActorIterator<ADawnRunWeaponPickup> It(GetWorld()); It; ++It) { N += It->IsActorBeingDestroyed() ? 0 : 1; }
+	return N;
+}
+
+void ADawnRunGameMode::SpawnFoundWeapons(int32 Count)
+{
+	// Free pickup spots (nothing lying within 1.5 m), shuffled.
+	TArray<FVector> Lying;
+	for (TActorIterator<ADawnRunPickup> It(GetWorld()); It; ++It) { Lying.Add(It->GetActorLocation()); }
+	for (TActorIterator<ADawnRunWeaponPickup> It(GetWorld()); It; ++It) { Lying.Add(It->GetActorLocation()); }
+	TArray<ADawnRunMarker*> Free;
+	for (ADawnRunMarker* Spot : Markers(EMarkerKind::PickupSpot))
+	{
+		bool bTaken = false;
+		for (const FVector& L : Lying) { if (FVector::Dist(L, Spot->GetActorLocation()) < 150.f) { bTaken = true; break; } }
+		if (!bTaken) { Free.Add(Spot); }
+	}
+	for (int32 i = Free.Num() - 1; i > 0; --i) { Free.Swap(i, FMath::RandRange(0, i)); }
+
+	for (int32 i = 0; i < Count && i < Free.Num() && CountWeaponPickups() < MaxWeaponPickups; ++i)
+	{
+		const EWeapon W = ADawnRunWeaponPickup::RandomFoundWeapon();
+		ADawnRunWeaponPickup::SpawnWeapon(GetWorld(), W, Free[i]->GetActorLocation() + FVector(0, 0, 60));
+		UE_LOG(LogDawnRun, Log, TEXT("Gun on the ground: %s at %s"), GetWeaponInfo(W).Name, *Free[i]->GetName());
+	}
+}
+
+void ADawnRunGameMode::DropMissionReward(const FVector& Where)
+{
+	// Each finished mission leaves a gun and an ammo box at the objective (the HUD calls it out).
+	if (CountWeaponPickups() < MaxWeaponPickups)
+	{
+		ADawnRunWeaponPickup::SpawnWeapon(GetWorld(), ADawnRunWeaponPickup::RandomFoundWeapon(), Where + FVector(80.f, 0.f, 60.f));
+	}
+	ADawnRunPickup::SpawnTyped(GetWorld(), EPickupType::Ammo, Where + FVector(-80.f, 0.f, 60.f));
 }
 
 ADawnRunCharacter* ADawnRunGameMode::CureCarrier() const

@@ -3,6 +3,7 @@
 #include "DawnRunGameMode.h"
 #include "DawnRunZombie.h"
 #include "DawnRunGameState.h"
+#include "DawnRunPickup.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/PointLightComponent.h"
@@ -91,6 +92,11 @@ void ADawnRunCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, AmmoReserve, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(ADawnRunCharacter, bReloading, COND_OwnerOnly);
 	DOREPLIFETIME(ADawnRunCharacter, Hero);
+	DOREPLIFETIME(ADawnRunCharacter, Weapon);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, OtherWeapon, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, StashMag, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, StashReserve, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(ADawnRunCharacter, ActiveSlot, COND_OwnerOnly);
 	DOREPLIFETIME(ADawnRunCharacter, bDead);
 	DOREPLIFETIME(ADawnRunCharacter, bHasCure);
 	DOREPLIFETIME(ADawnRunCharacter, SolAuraUntil);
@@ -128,6 +134,10 @@ void ADawnRunCharacter::BuildInput()
 	AskAction = NewObject<UInputAction>(this, TEXT("IA_AskVale"));
 	PingAction = NewObject<UInputAction>(this, TEXT("IA_Ping"));
 	UltAction = NewObject<UInputAction>(this, TEXT("IA_Ultimate"));
+	Slot1Action = NewObject<UInputAction>(this, TEXT("IA_Slot1"));
+	Slot2Action = NewObject<UInputAction>(this, TEXT("IA_Slot2"));
+	CycleAction = NewObject<UInputAction>(this, TEXT("IA_CycleWeapon"));
+	PickupAction = NewObject<UInputAction>(this, TEXT("IA_PickupWeapon"));
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Default"));
 
@@ -162,6 +172,11 @@ void ADawnRunCharacter::BuildInput()
 	MappingContext->MapKey(PingAction, EKeys::Z);
 	MappingContext->MapKey(PingAction, EKeys::MiddleMouseButton);
 	MappingContext->MapKey(UltAction, EKeys::X);
+	MappingContext->MapKey(Slot1Action, EKeys::One);
+	MappingContext->MapKey(Slot2Action, EKeys::Two);
+	MappingContext->MapKey(CycleAction, EKeys::MouseScrollUp);
+	MappingContext->MapKey(CycleAction, EKeys::MouseScrollDown);
+	MappingContext->MapKey(PickupAction, EKeys::E);
 }
 
 void ADawnRunCharacter::NotifyControllerChanged()
@@ -210,6 +225,10 @@ void ADawnRunCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	Input->BindAction(AskAction, ETriggerEvent::Started, this, &ADawnRunCharacter::AskValePressed);
 	Input->BindAction(PingAction, ETriggerEvent::Started, this, &ADawnRunCharacter::PingPressed);
 	Input->BindAction(UltAction, ETriggerEvent::Started, this, &ADawnRunCharacter::UltPressed);
+	Input->BindAction(Slot1Action, ETriggerEvent::Started, this, &ADawnRunCharacter::SelectSlot1);
+	Input->BindAction(Slot2Action, ETriggerEvent::Started, this, &ADawnRunCharacter::SelectSlot2);
+	Input->BindAction(CycleAction, ETriggerEvent::Started, this, &ADawnRunCharacter::CycleWeapon);
+	Input->BindAction(PickupAction, ETriggerEvent::Started, this, &ADawnRunCharacter::PickupPressed);
 }
 
 void ADawnRunCharacter::Move(const FInputActionValue& Value)
@@ -260,7 +279,7 @@ void ADawnRunCharacter::FireOnce()
 	ServerFire(Start, Direction);
 
 	// Recoil kick: small, mostly vertical, a little random sideways.
-	const float Kick = GetHeroInfo().Recoil;
+	const float Kick = GetWeaponInfo().Recoil;
 	AddControllerPitchInput(-Kick);
 	AddControllerYawInput(FMath::FRandRange(-0.35f, 0.35f) * Kick);
 }
@@ -276,8 +295,7 @@ void ADawnRunCharacter::ReloadPressed()
 {
 	if (!bDowned && !bReloading && AmmoInMag < MagSize && AmmoReserve > 0)
 	{
-		static const TCHAR* ReloadSounds[] = { TEXT("S_Reload_Rifle"), TEXT("S_Reload_Rifle"), TEXT("S_Reload_Shotgun"), TEXT("S_Reload_Marksman") };
-		DawnRunFX::Sound2D(GetWorld(), ReloadSounds[FMath::Clamp(int32(Hero), 0, 3)], 0.7f);
+		DawnRunFX::Sound2D(GetWorld(), GetWeaponInfo().ReloadSound, 0.7f);
 		ServerReload();
 	}
 }
@@ -287,7 +305,7 @@ void ADawnRunCharacter::ServerReload_Implementation()
 	if (bDowned || bReloading || AmmoInMag >= MagSize || AmmoReserve <= 0) { return; }
 	bReloading = true;
 	// The cure carrier reloads at half speed (GAME_DESIGN section 4).
-	GetWorldTimerManager().SetTimer(ReloadTimer, this, &ADawnRunCharacter::FinishReload, ReloadSeconds * (bHasCure ? 2.f : 1.f), false);
+	GetWorldTimerManager().SetTimer(ReloadTimer, this, &ADawnRunCharacter::FinishReload, GetWeaponInfo().ReloadSeconds * (bHasCure ? 2.f : 1.f), false);
 }
 
 void ADawnRunCharacter::FinishReload()
@@ -300,9 +318,23 @@ void ADawnRunCharacter::FinishReload()
 
 bool ADawnRunCharacter::AddReserveAmmo(int32 Mags)
 {
-	if (AmmoReserve >= MaxReserve) { return false; }
-	AmmoReserve = FMath::Min(MaxReserve, AmmoReserve + Mags * MagSize);
-	return true;
+	// Mags for the gun in hands, one mag for the gun in the other slot.
+	bool bUsed = false;
+	if (AmmoReserve < MaxReserve)
+	{
+		AmmoReserve = FMath::Min(MaxReserve, AmmoReserve + Mags * MagSize);
+		bUsed = true;
+	}
+	if (OtherWeapon != EWeapon::None)
+	{
+		const FWeaponInfo& Other = ::GetWeaponInfo(OtherWeapon);
+		if (StashReserve < Other.StartReserve * 2)
+		{
+			StashReserve = FMath::Min(Other.StartReserve * 2, StashReserve + Other.MagSize);
+			bUsed = true;
+		}
+	}
+	return bUsed;
 }
 
 bool ADawnRunCharacter::Heal(float Amount)
@@ -326,40 +358,53 @@ void ADawnRunCharacter::ClientConfirmHit_Implementation(bool bKill, bool bHeadsh
 void ADawnRunCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVector_NetQuantizeNormal Direction)
 {
 	const float Now = GetWorld()->GetTimeSeconds();
-	if (IsOut() || IsPinned() || bReloading || AmmoInMag <= 0 || Now - LastFireTime < FireInterval * 0.9f) { return; }
-	// Reject shots that claim to start far from where this player actually is.
-	if (FVector::DistSquared(Start, Camera->GetComponentLocation()) > FMath::Square(200.f)) { return; }
+	if (IsOut() || IsPinned() || bReloading || AmmoInMag <= 0) { return; }
+
+	// Fire-rate guard as a small bucket (up to 2 shots banked) instead of a hard minimum gap:
+	// the client's timer is steady, but packets arrive bunched, and a hard gap dropped real shots.
+	ShotCredit = FMath::Min(2.f, ShotCredit + (Now - ShotCreditTime) / (FireInterval * 0.95f));
+	ShotCreditTime = Now;
+	if (ShotCredit < 1.f) { return; }
+
+	// Reject shots that claim to start far from where this player actually is (allowing for lag).
+	if (FVector::DistSquared(Start, Camera->GetComponentLocation()) > FMath::Square(350.f)) { return; }
+	ShotCredit -= 1.f;
 	LastFireTime = Now;
 	--AmmoInMag;
 
-	const FHeroInfo& Info = GetHeroInfo();
+	const FWeaponInfo& Info = GetWeaponInfo();
 	ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>();
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(DawnRunFire), true, this);
 	bool bAnyZombie = false, bAnyKill = false, bAnyHead = false, bCenterHitChar = false;
 	FVector CenterEnd = Start + FVector(Direction) * Info.Range;
 
-	// Each pellet gets its own spread cone (shotgun = 8 pellets, rifles = 1).
+	// Each pellet gets its own spread cone (shotguns fire several, rifles one).
 	for (int32 i = 0; i < Info.Pellets; ++i)
 	{
 		const FVector Dir = Info.SpreadDeg > 0.f ? FMath::VRandCone(FVector(Direction), FMath::DegreesToRadians(Info.SpreadDeg)) : FVector(Direction);
 		const FVector End = Start + Dir * Info.Range;
-		FHitResult Hit;
-		const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
-		if (i == 0) { CenterEnd = bHit ? FVector(Hit.ImpactPoint) : End; }
-		if (!bHit || !Hit.GetActor()) { continue; }
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(DawnRunFire), true, this);
 
-		const bool bHitCharacter = Cast<ADawnRunCharacter>(Hit.GetActor()) != nullptr;
-		if (i == 0) { bCenterHitChar = bHitCharacter; }
-		const bool bFriendly = bHitCharacter && !(GM && GM->IsFriendlyFireOn());
-		if (!bFriendly)
+		// Penetrating guns (marksman, magnum, sniper) carry on through zombies, up to Penetration of them.
+		for (int32 Pierce = 0; Pierce < FMath::Max(1, Info.Penetration); ++Pierce)
 		{
-			UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Info.Damage, Dir, Hit, GetController(), this, UDamageType::StaticClass());
-		}
-		if (ADawnRunZombie* Zombie = Cast<ADawnRunZombie>(Hit.GetActor()))
-		{
+			FHitResult Hit;
+			const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+			if (i == 0 && Pierce == 0) { CenterEnd = bHit ? FVector(Hit.ImpactPoint) : End; }
+			if (!bHit || !Hit.GetActor()) { break; }
+
+			const bool bHitCharacter = Cast<ADawnRunCharacter>(Hit.GetActor()) != nullptr;
+			if (i == 0 && Pierce == 0) { bCenterHitChar = bHitCharacter; }
+			const bool bFriendly = bHitCharacter && !(GM && GM->IsFriendlyFireOn());
+			if (!bFriendly)
+			{
+				UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Info.Damage, Dir, Hit, GetController(), this, UDamageType::StaticClass());
+			}
+			ADawnRunZombie* Zombie = Cast<ADawnRunZombie>(Hit.GetActor());
+			if (!Zombie) { break; }   // walls and players stop the bullet
 			bAnyZombie = true;
 			bAnyKill |= Zombie->IsDead();
 			bAnyHead |= Zombie->WasLastHitHeadshot();
+			Params.AddIgnoredActor(Zombie);
 		}
 	}
 	if (bAnyZombie) { ClientConfirmHit(bAnyKill, bAnyHead); }
@@ -377,8 +422,8 @@ void ADawnRunCharacter::DrawShot(const FVector& Start, const FVector& End, bool 
 	UWorld* World = GetWorld();
 	if (!World || World->GetNetMode() == NM_DedicatedServer) { return; }
 	DawnRunFX::Tracer(World, Start, End);
-	static const TCHAR* FireSounds[] = { TEXT("S_Fire_Rifle"), TEXT("S_Fire_SMG"), TEXT("S_Fire_Shotgun"), TEXT("S_Fire_Marksman") };
-	DawnRunFX::Sound(World, FireSounds[FMath::Clamp(int32(Hero), 0, 3)], Start, IsLocallyControlled() ? 0.8f : 1.f);
+	const FWeaponInfo& Gun = GetWeaponInfo();
+	DawnRunFX::Sound(World, Gun.FireSound, Start, IsLocallyControlled() ? 0.8f : 1.f, Gun.FirePitch);
 
 	MuzzleLight->SetIntensity(14000.f);
 	GetWorldTimerManager().SetTimer(MuzzleTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { MuzzleLight->SetIntensity(0.f); }), 0.04f, false);

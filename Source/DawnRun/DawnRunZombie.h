@@ -22,8 +22,11 @@ public:
 	virtual void BeginPlay() override;
 	virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser) override;
 
-	// Server: call right after spawning.
+	// Server: call right after spawning (or, better, between SpawnActorDeferred and FinishSpawning,
+	// so the spawn collision check already sees the type's real size).
 	void InitType(EZombieType InType);
+	// The body scale of a type (Brutes and the boss are bigger). The capsule is 36 x 90 cm before scaling.
+	static float ScaleFor(EZombieType InType);
 	// Server: override the type's health (Subject Seven scales with difficulty).
 	void SetMaxHealth(float NewMax) { MaxHealth = NewMax; Health = NewMax; }
 
@@ -52,6 +55,11 @@ protected:
 	// Damage multiplier for one hit. bBack = the shot came from behind.
 	virtual float DamageScale(bool bRadial, bool bHeadshot, bool bBack, AController* Instigator);
 	ADawnRunCharacter* PickTarget() const;
+	// True when nothing solid (walls, doors, rubble, a shield wall) stands between this zombie and Target.
+	// Without it, a zombie pressed against the other side of a 30 cm wall hit players through it.
+	bool CanReach(const AActor* Target) const;
+	// Server: remove a zombie that is stuck or fell out of the level, without counting a kill.
+	void Recycle(const TCHAR* Why);
 	void Die(AController* Killer, const FVector& HitDir, bool bHeadshot);
 	float ZombieDamageScale() const;
 
@@ -105,4 +113,7 @@ protected:
 	bool bScreamed = false;
 	float NextChargeTime = 0.f;
 	float BaseSpeed = 170.f;
+	// Stuck check: closest it has got to its target, and when it last got closer.
+	float ClosestDist = TNumericLimits<float>::Max();
+	float LastProgressTime = 0.f;
 };

@@ -35,6 +35,8 @@ public:
 
 	void OnPlayerDownedChanged(ADawnRunCharacter* Character);
 	void OnZombieKilled(ADawnRunZombie* Zombie, AController* Killer, bool bHeadshot);
+	// A stuck or fallen zombie was removed (no kill). Dorsey brings his keycard back to the key spot.
+	void OnZombieRecycled(ADawnRunZombie* Zombie);
 	void OnKeycardTaken(ADawnRunCharacter* Player);
 	void OnScream(ADawnRunZombie* Screamer);
 	bool OnCurePicked(ADawnRunCharacter* Player);
@@ -82,6 +84,13 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun")
 	bool bFriendlyFire = false;
 
+	// M3 version B: how close to the power switch a player must stand while holding F.
+	static constexpr float PowerSwitchRange = 300.f;
+
+	// Most guns lying on the ground at once (dropped guns included).
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Weapons")
+	int32 MaxWeaponPickups = 8;
+
 	ADawnRunGameState* RunState() const;
 	void GetPlayers(TArray<ADawnRunCharacter*>& Out) const;
 
@@ -106,7 +115,14 @@ private:
 	float CurrentSpawnInterval() const;
 	EZombieType RollZombieType() const;
 	ADawnRunZombie* SpawnZombie(const FVector& Near, EZombieType Type);
+	// Every zombie spawn goes through here: snapped onto the navmesh (clear of walls), type and size set
+	// before the spawn collision check, so a big capsule is never born inside a wall and popped out the far side.
+	ADawnRunZombie* SpawnZombieAt(TSubclassOf<ADawnRunZombie> Class, FVector Where, const FRotator& Rotation, EZombieType Type, bool bAlwaysSpawn);
 	void RefillPickups();
+	// Guns on the ground: a few at the start, more at refills, and one as a reward for each mission.
+	void SpawnFoundWeapons(int32 Count);
+	void DropMissionReward(const FVector& Where);
+	int32 CountWeaponPickups() const;
 	void TryRespawn(TWeakObjectPtr<ADawnRunCharacter> Player);
 	ADawnRunCharacter* CureCarrier() const;
 	int32 CountAlive(EZombieType* OnlyType = nullptr) const;

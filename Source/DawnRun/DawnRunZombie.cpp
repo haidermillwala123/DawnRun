@@ -43,6 +43,11 @@ namespace
 	constexpr float PinDps = 8.f;
 	constexpr float PinMaxSeconds = 8.f;
 	constexpr float PinCooldown = 9.f;
+	// A zombie that has not got 50 cm closer to anyone in this long, while far away, is stuck.
+	constexpr float StuckSeconds = 15.f;
+	constexpr float StuckMinDistance = 1500.f;
+	// Below this the zombie fell through the level.
+	constexpr float FellOutZ = -1500.f;
 }
 
 ADawnRunZombie::ADawnRunZombie()
@@ -56,6 +61,11 @@ ADawnRunZombie::ADawnRunZombie()
 	GetCharacterMovement()->bOrientRotationToMovement = true;
 	GetCharacterMovement()->RotationRate = FRotator(0.f, 360.f, 0.f);
 	GetCharacterMovement()->MaxWalkSpeed = 170.f;
+	// Crowds steer around each other instead of shoving: a pile of zombies pushing the front one
+	// was one way they got squeezed through thin walls.
+	GetCharacterMovement()->bUseRVOAvoidance = true;
+	GetCharacterMovement()->AvoidanceConsiderationRadius = 300.f;
+	GetCharacterMovement()->MaxDepenetrationWithPawn = 30.f;
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
@@ -95,6 +105,7 @@ void ADawnRunZombie::BeginPlay()
 	}
 	if (HasAuthority())
 	{
+		LastProgressTime = GetWorld()->GetTimeSeconds();
 		// Stagger brains so 30 zombies don't all think on the same frame.
 		GetWorldTimerManager().SetTimer(ThinkTimer, this, &ADawnRunZombie::Think, 0.25f, true, FMath::FRand() * 0.25f);
 	}
@@ -112,6 +123,8 @@ void ADawnRunZombie::InitType(EZombieType InType)
 	GetCharacterMovement()->MaxWalkSpeed = BaseSpeed;
 	ApplyLook();
 }
+
+float ADawnRunZombie::ScaleFor(EZombieType InType) { return StatsFor(InType).Scale; }
 
 void ADawnRunZombie::OnRep_Type() { ApplyLook(); }
 
@@ -156,6 +169,40 @@ ADawnRunCharacter* ADawnRunZombie::PickTarget() const
 	return Best;
 }
 
+bool ADawnRunZombie::CanReach(const AActor* Target) const
+{
+	if (!Target) { return false; }
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(DawnRunZombieReach), false, this);
+	Params.AddIgnoredActor(Target);
+	// Static level geometry and dynamic blockers (rubble, ANVIL's wall). Other pawns do not count.
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	const FVector From = GetActorLocation() + FVector(0, 0, 40.f * GetActorScale3D().Z);
+	const FVector To = Target->GetActorLocation() + FVector(0, 0, 30.f);
+	// Object queries also report overlap-only things (pickup triggers): skip past those, only real blockers count.
+	for (int32 Tries = 0; Tries < 4; ++Tries)
+	{
+		FHitResult Hit;
+		if (!GetWorld()->LineTraceSingleByObjectType(Hit, From, To, Objects, Params)) { return true; }
+		const UPrimitiveComponent* C = Hit.GetComponent();
+		if (C && C->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block) { return false; }
+		Params.AddIgnoredComponent(C);
+	}
+	return true;
+}
+
+void ADawnRunZombie::Recycle(const TCHAR* Why)
+{
+	if (bDead || IsActorBeingDestroyed()) { return; }
+	UE_LOG(LogTemp, Log, TEXT("DawnRun zombie recycled (%s) at %s"), Why, *GetActorLocation().ToCompactString());
+	bDead = true;
+	ReleasePin(0.f);
+	GetWorldTimerManager().ClearTimer(ThinkTimer);
+	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnZombieRecycled(this); }
+	Destroy();
+}
+
 float ADawnRunZombie::ZombieDamageScale() const
 {
 	const ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>();
@@ -165,6 +212,7 @@ float ADawnRunZombie::ZombieDamageScale() const
 void ADawnRunZombie::Think()
 {
 	if (bDead) { return; }
+	if (GetActorLocation().Z < FellOutZ) { Recycle(TEXT("fell out of the level")); return; }
 	if (GetWorld()->GetTimeSeconds() < StunnedUntil) { return; }
 	ADawnRunCharacter* Target = PickTarget();
 	AAIController* AI = Cast<AAIController>(GetController());
@@ -188,6 +236,16 @@ void ADawnRunZombie::Think()
 
 	const float Dist = FVector::Dist(Target->GetActorLocation(), GetActorLocation());
 
+	// Stuck behind geometry (or wedged in it) far from everyone: free the slot for a zombie that can play.
+	if (Dist < ClosestDist - 50.f) { ClosestDist = Dist; LastProgressTime = Now; }
+	if (Now - LastProgressTime > StuckSeconds)
+	{
+		const bool bExempt = Type == EZombieType::Boss || bDropsKeycard;
+		if (!bExempt && Dist > StuckMinDistance && !CanReach(Target)) { Recycle(TEXT("stuck")); return; }
+		ClosestDist = Dist;
+		LastProgressTime = Now;
+	}
+
 	// Brute charge: a short burst of speed when it gets in range.
 	if (Type == EZombieType::Brute)
 	{
@@ -209,7 +267,8 @@ void ADawnRunZombie::Think()
 		if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnScream(this); }
 	}
 
-	if (Dist <= AttackRange)
+	// Close enough AND nothing solid in between; otherwise keep walking the navmesh path round to them.
+	if (Dist <= AttackRange && CanReach(Target))
 	{
 		AI->StopMovement();
 		if (Type == EZombieType::Grabber && Now >= NextPinTime && !Target->IsOut() && !Target->IsPinned())
@@ -329,6 +388,10 @@ void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDi
 	{
 		Piece->SetCollisionProfileName(TEXT("PhysicsActor"));
 		Piece->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		// Shots trace Visibility. The PhysicsActor profile blocks it, so for 6 s every corpse soaked up
+		// bullets meant for the live zombies behind it (they seemed not to die). Let shots pass through.
+		Piece->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+		Piece->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 		Piece->SetSimulatePhysics(true);
 	}
 	if (Type == EZombieType::Brute || Type == EZombieType::Boss) { DawnRunFX::Sound(GetWorld(), TEXT("S_Brute_Roar"), GetActorLocation(), 1.f, 0.6f); }

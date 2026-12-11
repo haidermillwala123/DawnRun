@@ -38,6 +38,17 @@ public:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
 	FVector_NetQuantize ObjectiveLocation = FVector::ZeroVector;
 
+	// Radius (cm) of the zone players must stand in for the current objective; 0 = a point to reach.
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
+	float ObjectiveRadius = 0.f;
+
+	// Standing players inside the objective zone, and standing players in all (for "IN ZONE 2/3").
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
+	int32 InZoneCount = 0;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
+	int32 StandingPlayers = 0;
+
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
 	int32 Kills = 0;
 
@@ -119,4 +130,6 @@ public:
 	FString GetMissionTitle() const;
 	FString GetObjectiveText() const;
 	FString GetObjectiveLabel() const;
+	// Mission steps for the HUD tracker: M1..M5 done / current / ahead.
+	static constexpr int32 NumMissions = 5;
 };

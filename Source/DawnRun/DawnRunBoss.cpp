@@ -167,9 +167,9 @@ void ADawnRunBoss::Slam()
 
 float ADawnRunBoss::DamageScale(bool bRadial, bool bHeadshot, bool bBack, AController* Instigator)
 {
-	// P1 armor plates: CINDER's bombs and ANVIL's shotgun chip them off.
+	// P1 armor plates: CINDER's bombs and any shotgun (ANVIL's, or an auto shotgun found on the ground) chip them off.
 	const ADawnRunCharacter* Shooter = Instigator ? Cast<ADawnRunCharacter>(Instigator->GetPawn()) : nullptr;
-	const bool bBreaker = bRadial || (Shooter && Shooter->GetHero() == EHero::Anvil);
+	const bool bBreaker = bRadial || (Shooter && IsShotgun(Shooter->GetWeapon()));
 	if (Phase == 1 && ArmorHealth > 0.f && bBreaker)
 	{
 		ArmorHealth -= bRadial ? 150.f : 14.f;

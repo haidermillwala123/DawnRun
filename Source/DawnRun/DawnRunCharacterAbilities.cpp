@@ -6,6 +6,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "DawnRunGameMode.h"
 #include "DawnRunGameState.h"
+#include "DawnRunPickup.h"
 #include "Components/SpotLightComponent.h"
 #include "DawnRunUI.h"
 #include "DawnRunZombie.h"
@@ -34,22 +35,21 @@ bool ADawnRunCharacter::IsSolAuraActive() const
 void ADawnRunCharacter::SetHero(EHero NewHero)
 {
 	Hero = NewHero;
-	const FHeroInfo& Info = GetHeroInfo();
-	FireInterval = Info.FireInterval;
-	WeaponRange = Info.Range;
-	MagSize = Info.MagSize;
-	MaxReserve = Info.StartReserve * 2;
+	// Slot 0: the hero's own gun, full. Slot 1 stays empty until a gun is found.
+	Weapon = GetHeroWeapon(Hero);
+	OtherWeapon = EWeapon::None;
+	StashMag = 0;
+	StashReserve = 0;
+	ActiveSlot = 0;
+	ApplyWeaponStats();
 	AmmoInMag = MagSize;
-	AmmoReserve = Info.StartReserve;
+	AmmoReserve = GetWeaponInfo().StartReserve;
 	OnRep_Hero();
 }
 
 void ADawnRunCharacter::OnRep_Hero()
 {
-	const FHeroInfo& Info = GetHeroInfo();
-	FireInterval = Info.FireInterval;
-	WeaponRange = Info.Range;
-	MagSize = Info.MagSize;
+	ApplyWeaponStats();
 	ApplyHeroLook();
 }
 
@@ -57,12 +57,126 @@ void ADawnRunCharacter::ApplyHeroLook()
 {
 	const FLinearColor C = GetHeroInfo().Color;
 	if (UMaterialInstanceDynamic* M = BodyMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), C * 0.6f); }
-	if (UMaterialInstanceDynamic* M = GunMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), C * 0.35f); }
-	// Shotgun reads chunky, marksman reads long.
-	const FVector GunScale = Hero == EHero::Anvil ? FVector(0.45f, 0.09f, 0.1f)
-		: Hero == EHero::Kite ? FVector(0.75f, 0.05f, 0.07f)
-		: Hero == EHero::Sol ? FVector(0.35f, 0.06f, 0.09f) : FVector(0.5f, 0.06f, 0.08f);
-	GunMesh->SetRelativeScale3D(GunScale);
+	DrawGunLook();
+}
+
+// ---------- Weapons ----------
+
+void ADawnRunCharacter::ApplyWeaponStats()
+{
+	const FWeaponInfo& Info = GetWeaponInfo();
+	FireInterval = Info.FireInterval;
+	WeaponRange = Info.Range;
+	MagSize = Info.MagSize;
+	MaxReserve = Info.StartReserve * 2;
+	ReloadSeconds = Info.ReloadSeconds;
+}
+
+void ADawnRunCharacter::DrawGunLook()
+{
+	// Each gun has its own tint and proportions: shotguns read chunky, sniper and marksman read long.
+	const FWeaponInfo& Info = GetWeaponInfo();
+	if (UMaterialInstanceDynamic* M = GunMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), Info.Color * 0.35f); }
+	GunMesh->SetRelativeScale3D(Info.GunScale);
+}
+
+void ADawnRunCharacter::OnRep_Weapon()
+{
+	ApplyWeaponStats();
+	DrawGunLook();
+}
+
+void ADawnRunCharacter::SelectSlot1() { if (ActiveSlot != 0) { CycleWeapon(); } }
+void ADawnRunCharacter::SelectSlot2() { if (ActiveSlot != 1) { CycleWeapon(); } }
+
+void ADawnRunCharacter::CycleWeapon()
+{
+	if (IsOut() || OtherWeapon == EWeapon::None) { return; }
+	FireReleased();
+	DawnRunFX::Sound2D(GetWorld(), ::GetWeaponInfo(OtherWeapon).ReloadSound, 0.35f, 1.4f);
+	ServerSelectSlot(ActiveSlot == 0 ? 1 : 0);
+}
+
+void ADawnRunCharacter::ServerSelectSlot_Implementation(uint8 Slot)
+{
+	if (Slot > 1 || Slot == ActiveSlot || OtherWeapon == EWeapon::None || IsOut()) { return; }
+	GetWorldTimerManager().ClearTimer(ReloadTimer);
+	bReloading = false;
+	Swap(Weapon, OtherWeapon);
+	Swap(AmmoInMag, StashMag);
+	Swap(AmmoReserve, StashReserve);
+	ActiveSlot = Slot;
+	ShotCredit = 1.f;
+	OnRep_Weapon();
+}
+
+ADawnRunWeaponPickup* ADawnRunCharacter::FindWeaponPickup() const
+{
+	ADawnRunWeaponPickup* Best = nullptr;
+	float BestDistSq = FMath::Square(WeaponPickupRange);
+	for (TActorIterator<ADawnRunWeaponPickup> It(GetWorld()); It; ++It)
+	{
+		if (It->IsActorBeingDestroyed()) { continue; }
+		const float DistSq = FVector::DistSquared(It->GetActorLocation(), GetActorLocation());
+		if (DistSq <= BestDistSq) { Best = *It; BestDistSq = DistSq; }
+	}
+	return Best;
+}
+
+void ADawnRunCharacter::PickupPressed()
+{
+	if (IsOut() || !FindWeaponPickup()) { return; }
+	FireReleased();
+	DawnRunFX::Sound2D(GetWorld(), TEXT("S_Reload_Rifle"), 0.6f, 1.2f);
+	ServerPickupWeapon();
+}
+
+void ADawnRunCharacter::ServerPickupWeapon_Implementation()
+{
+	if (IsOut()) { return; }
+	ADawnRunWeaponPickup* Pickup = FindWeaponPickup();
+	if (!Pickup) { return; }
+	const EWeapon Found = Pickup->GetWeapon();
+	const int32 Mag = Pickup->GetMag();
+	const int32 Reserve = Pickup->GetReserve();
+	Pickup->Destroy();
+	GiveWeapon(Found, Mag, Reserve);
+	UE_LOG(LogTemp, Log, TEXT("DawnRun %s picked up %s"), GetHeroInfo().Name, ::GetWeaponInfo(Found).Name);
+}
+
+void ADawnRunCharacter::GiveWeapon(EWeapon NewWeapon, int32 Mag, int32 Reserve)
+{
+	if (!HasAuthority() || NewWeapon == EWeapon::None) { return; }
+	const FWeaponInfo& Info = ::GetWeaponInfo(NewWeapon);
+	if (Mag < 0) { Mag = Info.MagSize; }
+	if (Reserve < 0) { Reserve = Info.StartReserve; }
+
+	// Already carrying this gun: just take the ammo.
+	if (NewWeapon == Weapon) { AmmoReserve = FMath::Min(MaxReserve, AmmoReserve + Mag + Reserve); return; }
+	if (NewWeapon == OtherWeapon) { StashReserve = FMath::Min(Info.StartReserve * 2, StashReserve + Mag + Reserve); return; }
+
+	GetWorldTimerManager().ClearTimer(ReloadTimer);
+	bReloading = false;
+	if (OtherWeapon == EWeapon::None)
+	{
+		// Free slot: the current gun goes on your back, the new one into your hands.
+		OtherWeapon = Weapon;
+		StashMag = AmmoInMag;
+		StashReserve = AmmoReserve;
+		ActiveSlot = ActiveSlot == 0 ? 1 : 0;
+	}
+	else
+	{
+		// Both slots full: drop the gun in your hands (with its ammo) where you stand.
+		const FVector Drop = GetActorLocation() + GetActorForwardVector() * 70.f - FVector(0.f, 0.f, 50.f);
+		ADawnRunWeaponPickup::SpawnWeapon(GetWorld(), Weapon, Drop, AmmoInMag, AmmoReserve);
+	}
+	Weapon = NewWeapon;
+	ApplyWeaponStats();
+	AmmoInMag = FMath::Min(Mag, MagSize);
+	AmmoReserve = FMath::Min(Reserve, MaxReserve);
+	ShotCredit = 1.f;
+	OnRep_Weapon();
 }
 
 void ADawnRunCharacter::Tick(float DeltaSeconds)

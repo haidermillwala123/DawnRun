@@ -12,6 +12,9 @@ void ADawnRunGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME(ADawnRunGameState, SecondsToSunrise);
 	DOREPLIFETIME(ADawnRunGameState, HoldProgress);
 	DOREPLIFETIME(ADawnRunGameState, ObjectiveLocation);
+	DOREPLIFETIME(ADawnRunGameState, ObjectiveRadius);
+	DOREPLIFETIME(ADawnRunGameState, InZoneCount);
+	DOREPLIFETIME(ADawnRunGameState, StandingPlayers);
 	DOREPLIFETIME(ADawnRunGameState, Kills);
 	DOREPLIFETIME(ADawnRunGameState, ZombiesAlive);
 	DOREPLIFETIME(ADawnRunGameState, Score);
@@ -71,16 +74,16 @@ FString ADawnRunGameState::GetObjectiveText() const
 	if (bCureDropped) { return TEXT("THE CURE IS ON THE FLOOR - PICK IT UP"); }
 	switch (Phase)
 	{
-	case ERunPhase::CrashSite: return MissionVersion == 0 ? TEXT("DEFEND THE WRECK UNTIL VALE GETS THROUGH") : TEXT("FIGHT YOUR WAY TO THE HOSPITAL DOORS");
+	case ERunPhase::CrashSite: return MissionVersion == 0 ? TEXT("STAND IN THE RING AT THE WRECK UNTIL VALE GETS THROUGH") : TEXT("FIGHT YOUR WAY TO THE HOSPITAL DOORS - EVERYONE");
 	case ERunPhase::Keycard:   return MissionVersion == 0 ? TEXT("SEARCH FOR DORSEY'S BODY AND HIS KEYCARD") : TEXT("DORSEY TURNED. KILL HIM AND TAKE THE KEYCARD");
 	case ERunPhase::Lab:
 		if (MissionVersion == 1 && !bPowerOn) { return TEXT("RESTORE POWER - HOLD F AT THE SWITCH"); }
-		return TEXT("DEFEND LAB B3 WHILE THE COOLER SEALS");
-	case ERunPhase::Roof:      return TEXT("GET THE CURE TO THE ROOF");
+		return TEXT("STAND IN THE RING IN LAB B3 WHILE THE COOLER SEALS");
+	case ERunPhase::Roof:      return TEXT("GET THE CURE CARRIER INTO THE ROOF ZONE");
 	case ERunPhase::SafeRoom1:
-	case ERunPhase::SafeRoom2: return TEXT("CATCH YOUR BREATH. RELOAD. HEAL.");
+	case ERunPhase::SafeRoom2: return TEXT("CATCH YOUR BREATH. RELOAD. HEAL. GRAB THE GUN.");
 	case ERunPhase::Boss:      return TEXT("KILL SUBJECT SEVEN - HIT THE GLOWING BACK");
-	case ERunPhase::Escape:    return TEXT("EVERYONE ON THE HELICOPTER");
+	case ERunPhase::Escape:    return TEXT("EVERYONE ONTO THE HELIPAD");
 	case ERunPhase::Won:       return TEXT("EXTRACTED");
 	default:                   return TEXT("RUN LOST");
 	}
@@ -95,8 +98,10 @@ FString ADawnRunGameState::GetObjectiveLabel() const
 	case ERunPhase::Keycard:   return MissionVersion == 1 ? TEXT("DORSEY") : TEXT("SEARCH AREA");
 	case ERunPhase::Lab:       return (MissionVersion == 1 && !bPowerOn) ? TEXT("POWER") : TEXT("LAB B3");
 	case ERunPhase::Roof:      return TEXT("ROOF");
-	case ERunPhase::Boss:      return FString();
+	case ERunPhase::Boss:      return TEXT("SUBJECT SEVEN");
 	case ERunPhase::Escape:    return TEXT("HELICOPTER");
+	case ERunPhase::SafeRoom1:
+	case ERunPhase::SafeRoom2: return TEXT("SUPPLIES");
 	default:                   return FString();
 	}
 }

@@ -68,6 +68,20 @@ public:
 
 	int32 GetAmmoInMag() const { return AmmoInMag; }
 	int32 GetAmmoReserve() const { return AmmoReserve; }
+
+	// Weapons: two slots. Slot 0 starts with the hero's gun; guns found on the ground fill slot 1
+	// (or replace the gun in your hands when both slots are full). 1 / 2 / mouse wheel switch, E picks up.
+	EWeapon GetWeapon() const { return Weapon; }
+	const FWeaponInfo& GetWeaponInfo() const { return ::GetWeaponInfo(Weapon); }
+	// The gun in the slot you are not holding (owner only), or None.
+	EWeapon GetOtherWeapon() const { return OtherWeapon; }
+	int32 GetOtherMag() const { return StashMag; }
+	int32 GetOtherReserve() const { return StashReserve; }
+	uint8 GetActiveSlot() const { return ActiveSlot; }
+	// Nearest gun on the ground within reach, or null. Safe to call on any machine.
+	class ADawnRunWeaponPickup* FindWeaponPickup() const;
+	// Server: put a gun in the player's hands (merges ammo if they already carry that gun).
+	void GiveWeapon(EWeapon NewWeapon, int32 Mag, int32 Reserve);
 	bool IsReloading() const { return bReloading; }
 	float GetLastHitMarkerTime() const { return LastHitMarkerTime; }
 	bool WasLastHitKill() const { return bLastHitKill; }
@@ -104,6 +118,9 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
 	float ReloadSeconds = 1.6f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Combat")
+	float WeaponPickupRange = 220.f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "DawnRun|Revive")
 	float ReviveRange = 200.f;
@@ -174,6 +191,25 @@ protected:
 
 	UPROPERTY(ReplicatedUsing = OnRep_Hero)
 	EHero Hero = EHero::Cinder;
+
+	// The gun in hands (everyone sees it), the other slot and its ammo (owner only).
+	UPROPERTY(ReplicatedUsing = OnRep_Weapon)
+	EWeapon Weapon = EWeapon::AssaultRifle;
+
+	UPROPERTY(Replicated)
+	EWeapon OtherWeapon = EWeapon::None;
+
+	UPROPERTY(Replicated)
+	int32 StashMag = 0;
+
+	UPROPERTY(Replicated)
+	int32 StashReserve = 0;
+
+	UPROPERTY(Replicated)
+	uint8 ActiveSlot = 0;
+
+	UFUNCTION()
+	void OnRep_Weapon();
 
 	UPROPERTY(ReplicatedUsing = OnRep_Downed)
 	bool bDead = false;
@@ -246,6 +282,16 @@ protected:
 	void ShovePressed();
 	void CurePulsePressed();
 	void PassCurePressed();
+	void SelectSlot1();
+	void SelectSlot2();
+	void CycleWeapon();
+	void PickupPressed();
+
+	UFUNCTION(Server, Reliable)
+	void ServerSelectSlot(uint8 Slot);
+
+	UFUNCTION(Server, Reliable)
+	void ServerPickupWeapon();
 
 	UFUNCTION(Server, Reliable)
 	void ServerAbility();
@@ -332,7 +378,22 @@ private:
 	TObjectPtr<UInputAction> PingAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> UltAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> Slot1Action;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> Slot2Action;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> CycleAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> PickupAction;
 
+	// Server: the stats of the gun in hands (fire rate, range, mag, reserve cap).
+	void ApplyWeaponStats();
+	void DrawGunLook();
+	// Server fire-rate guard: a small bucket of shots so network jitter that bunches packets
+	// does not throw away real shots (it used to: the tracer showed, the zombie took nothing).
+	float ShotCredit = 2.f;
+	float ShotCreditTime = 0.f;
 	bool bInteracting = false;
 	int32 DownCount = 0;
 	FName LastCutsceneSeen;
