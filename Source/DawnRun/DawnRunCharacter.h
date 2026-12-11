@@ -12,6 +12,10 @@ class UInputMappingContext;
 class ADawnRunBomb;
 struct FInputActionValue;
 
+// A floating damage number on the shooter's screen (Fortnite/Valorant style), and a hit taken from a direction.
+struct FDawnRunDamagePop { FVector Where; int32 Amount; bool bHead; bool bKill; float Time; };
+struct FDawnRunHurt { FVector From; float Time; };
+
 // First-person player: move, look, hitscan fire, downed state and teammate revive.
 // Server-authoritative: clients only send fire/revive requests.
 UCLASS()
@@ -162,6 +166,15 @@ protected:
 	// Weapon flashlight. Everyone sees everyone's beam; only your own casts shadows (M4 budget).
 	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
 	TObjectPtr<class USpotLightComponent> Flashlight;
+
+	// First-person gun model with procedural sway, recoil, reload and sprint animation (owner only).
+	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
+	TObjectPtr<class UDawnRunGunRig> GunRig;
+
+	// Third-person body for everyone else: animated parts in place of the old cylinder.
+	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
+	TObjectPtr<class UDawnRunPuppet> Puppet;
+	bool bWasReloading = false;
 
 	// Muzzle flash: a point light that pops for one frame-ish per shot.
 	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
@@ -334,6 +347,20 @@ protected:
 
 	UFUNCTION(Client, Unreliable)
 	void ClientConfirmHit(bool bKill, bool bHeadshot);
+
+	// Shooter: the damage one shot did to one zombie (pellets added up), shown as a number where it hit.
+	UFUNCTION(Client, Unreliable)
+	void ClientDamageNumber(FVector_NetQuantize Where, int32 Amount, bool bHead, bool bKill);
+
+	// Victim: where the hit came from, for the red direction marker around the crosshair.
+	UFUNCTION(Client, Unreliable)
+	void ClientHurtFrom(FVector_NetQuantize From);
+public:
+	const TArray<FDawnRunDamagePop>& GetDamagePops() const { return DamagePops; }
+	const TArray<FDawnRunHurt>& GetHurts() const { return Hurts; }
+protected:
+	TArray<FDawnRunDamagePop> DamagePops;
+	TArray<FDawnRunHurt> Hurts;
 
 	UFUNCTION(Server, Reliable)
 	void ServerStartRevive();

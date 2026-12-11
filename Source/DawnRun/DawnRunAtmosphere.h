@@ -29,6 +29,9 @@ public:
 	// A ball (explosion flash, dust puff): scales from StartSize to EndSize (cm diameter), fades, drifts at Velocity.
 	void InitBall(float StartSize, float EndSize, const FLinearColor& Color, float Life, const FVector& Velocity);
 
+	// A small solid piece that flies, falls under gravity and spins (shell casings, sparks, chips).
+	void InitDebris(class UStaticMesh* InMesh, const FVector& SizeCm, class UMaterialInterface* Material, const FVector& InVelocity, float InLife, bool bInGravity, bool bInGlowFade);
+
 	// A light that flashes and dies away (explosions).
 	void InitLightFlash(float Radius, const FLinearColor& Color, float Intensity, float Life);
 
@@ -55,6 +58,11 @@ private:
 	bool bRing = false;
 	bool bFlicker = false;
 	bool bBallAdditive = true;
+	bool bDebris = false;
+	bool bGravity = false;
+	bool bGlowFade = false;
+	FRotator Spin = FRotator::ZeroRotator;
+	FVector DebrisSize = FVector(1.f);
 	float FlashIntensity = 0.f;
 	float Age = 0.f;
 	float Life = 1.f;
@@ -137,4 +145,9 @@ namespace DawnRunFeel
 	ESurface SurfaceUnder(UWorld* World, const FVector& At, const AActor* Ignore);
 	// One footstep: the sound for the surface, louder and heavier when Weight is high (sprinting, Brutes).
 	void Footstep(UWorld* World, const FVector& Feet, ESurface Surface, float Volume, float Pitch);
+
+	// A spent casing tumbling out of the ejection port to the right (shells for shotguns), with a tinkle.
+	void Shell(UWorld* World, const FVector& Port, const FVector& Right, bool bShotgunShell);
+	// A bullet striking the world: sparks off metal, chips and dust off concrete, a bullet hole decal.
+	void Impact(UWorld* World, const FHitResult& Hit, const FVector& ShotDir);
 }

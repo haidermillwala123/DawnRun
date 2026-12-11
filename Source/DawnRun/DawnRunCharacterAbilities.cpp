@@ -14,6 +14,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "DawnRunAtmosphere.h"
+#include "DawnRunVisuals.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -58,6 +59,10 @@ void ADawnRunCharacter::ApplyHeroLook()
 {
 	const FLinearColor C = GetHeroInfo().Color;
 	if (UMaterialInstanceDynamic* M = BodyMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), C * 0.6f); }
+	// Soldier body in the hero's colour: skin, uniform, dark gear.
+	Puppet->Build(UDawnRunPuppet::EStyle::Hero, GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(),
+		FLinearColor(0.5f, 0.37f, 0.28f), C * 0.45f + FLinearColor(0.03f, 0.03f, 0.03f), FLinearColor(0.04f, 0.04f, 0.04f));
+	BodyMesh->SetVisibility(false);
 	DrawGunLook();
 }
 
@@ -79,6 +84,8 @@ void ADawnRunCharacter::DrawGunLook()
 	const FWeaponInfo& Info = GetWeaponInfo();
 	if (UMaterialInstanceDynamic* M = GunMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), Info.Color * 0.35f); }
 	GunMesh->SetRelativeScale3D(Info.GunScale);
+	GunRig->SetWeapon(Weapon, GetHeroInfo().Color);
+	Puppet->SetHeldGun(Weapon, GetHeroInfo().Color * 0.5f);
 }
 
 void ADawnRunCharacter::OnRep_Weapon()
@@ -620,6 +627,12 @@ void ADawnRunCharacter::TickFeel(float DeltaSeconds)
 	}
 
 	if (!IsLocallyControlled()) { return; }
+
+	// First-person gun: movement state, and the reload animation on the replicated reload flag.
+	GunRig->SetState(Speed, bSprinting, !bFalling);
+	if (bReloading && !bWasReloading) { GunRig->StartReload(ReloadSeconds); }
+	if (!bReloading && bWasReloading) { GunRig->CancelReload(); }
+	bWasReloading = bReloading;
 
 	// Head bob: the view dips on each footfall and sways side to side, more when sprinting.
 	const float WantBob = (bFalling || IsOut() || Speed < 60.f) ? 0.f : (bSprinting ? 2.6f : 1.2f);

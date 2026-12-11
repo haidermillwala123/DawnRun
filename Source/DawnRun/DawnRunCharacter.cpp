@@ -8,6 +8,8 @@
 #include "Components/SpotLightComponent.h"
 #include "Components/PointLightComponent.h"
 #include "DawnRunFX.h"
+#include "DawnRunVisuals.h"
+#include "DawnRunAtmosphere.h"
 #include "Engine/OverlapResult.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -57,6 +59,15 @@ ADawnRunCharacter::ADawnRunCharacter()
 	GunMesh->SetOnlyOwnerSee(true);
 	GunMesh->CastShadow = false;
 	if (Cube.Succeeded()) { GunMesh->SetStaticMesh(Cube.Object); }
+	// GunMesh stays as the (server-known) shot origin; what the player sees is the GunRig model.
+	GunMesh->SetVisibility(false);
+
+	GunRig = CreateDefaultSubobject<UDawnRunGunRig>(TEXT("GunRig"));
+	GunRig->SetupAttachment(Camera);
+
+	Puppet = CreateDefaultSubobject<UDawnRunPuppet>(TEXT("Puppet"));
+	Puppet->SetupAttachment(GetCapsuleComponent());
+	Puppet->bHideFromOwner = true;
 
 	Flashlight = CreateDefaultSubobject<USpotLightComponent>(TEXT("Flashlight"));
 	Flashlight->SetupAttachment(Camera);
@@ -280,7 +291,10 @@ void ADawnRunCharacter::FireOnce()
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(DawnRunFirePreview), true, this);
 	const FVector End = Start + Direction * WeaponRange;
 	const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
-	DrawShot(GunMesh->GetComponentLocation(), bHit ? Hit.ImpactPoint : End, bHit && Cast<ADawnRunCharacter>(Hit.GetActor()) != nullptr);
+	DrawShot(GunRig->GetMuzzle(), bHit ? Hit.ImpactPoint : End, bHit && Cast<ADawnRunCharacter>(Hit.GetActor()) != nullptr);
+	// The gun kicks, the flash pops and a hot casing flies out of the ejection port.
+	GunRig->Kick(GetWeaponInfo().Recoil * 0.8f + 0.3f);
+	DawnRunFeel::Shell(GetWorld(), GunRig->GetEjectPort(), Camera->GetRightVector(), IsShotgun(Weapon));
 
 	ServerFire(Start, Direction);
 
@@ -351,6 +365,21 @@ bool ADawnRunCharacter::Heal(float Amount)
 	return true;
 }
 
+void ADawnRunCharacter::ClientDamageNumber_Implementation(FVector_NetQuantize Where, int32 Amount, bool bHead, bool bKill)
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	DamagePops.RemoveAll([Now](const FDawnRunDamagePop& P) { return Now - P.Time > 1.f; });
+	DamagePops.Add({ FVector(Where) + FMath::VRand() * 8.f, Amount, bHead, bKill, Now });
+}
+
+void ADawnRunCharacter::ClientHurtFrom_Implementation(FVector_NetQuantize From)
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	Hurts.RemoveAll([Now](const FDawnRunHurt& H) { return Now - H.Time > 1.5f; });
+	Hurts.Add({ FVector(From), Now });
+	AddShake(0.25f);
+}
+
 void ADawnRunCharacter::ClientConfirmHit_Implementation(bool bKill, bool bHeadshot)
 {
 	LastHitMarkerTime = GetWorld()->GetTimeSeconds();
@@ -381,6 +410,8 @@ void ADawnRunCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVe
 	const FWeaponInfo& Info = GetWeaponInfo();
 	ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>();
 	bool bAnyZombie = false, bAnyKill = false, bAnyHead = false, bCenterHitChar = false;
+	struct FDealt { float Damage = 0.f; FVector Where = FVector::ZeroVector; bool bHead = false; bool bKill = false; };
+	TMap<TWeakObjectPtr<ADawnRunZombie>, FDealt> Dealt;
 	FVector CenterEnd = Start + FVector(Direction) * Info.Range;
 
 	// Each pellet gets its own spread cone (shotguns fire several, rifles one).
@@ -403,7 +434,15 @@ void ADawnRunCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVe
 			const bool bFriendly = bHitCharacter && !(GM && GM->IsFriendlyFireOn());
 			if (!bFriendly)
 			{
-				UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Info.Damage, Dir, Hit, GetController(), this, UDamageType::StaticClass());
+				const float Done = UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Info.Damage, Dir, Hit, GetController(), this, UDamageType::StaticClass());
+				if (ADawnRunZombie* Z = Cast<ADawnRunZombie>(Hit.GetActor()))
+				{
+					FDealt& D = Dealt.FindOrAdd(Z);
+					D.Damage += Done;
+					D.Where = Hit.ImpactPoint;
+					D.bHead |= Z->WasLastHitHeadshot();
+					D.bKill |= Z->IsDead();
+				}
 			}
 			ADawnRunZombie* Zombie = Cast<ADawnRunZombie>(Hit.GetActor());
 			if (!Zombie) { break; }   // walls and players stop the bullet
@@ -414,6 +453,10 @@ void ADawnRunCharacter::ServerFire_Implementation(FVector_NetQuantize Start, FVe
 		}
 	}
 	if (bAnyZombie) { ClientConfirmHit(bAnyKill, bAnyHead); }
+	for (const TPair<TWeakObjectPtr<ADawnRunZombie>, FDealt>& D : Dealt)
+	{
+		if (D.Value.Damage >= 0.5f) { ClientDamageNumber(D.Value.Where, FMath::RoundToInt(D.Value.Damage), D.Value.bHead, D.Value.bKill); }
+	}
 	MulticastFireFX(GunMesh->GetComponentLocation(), CenterEnd, bCenterHitChar);
 }
 
@@ -433,6 +476,17 @@ void ADawnRunCharacter::DrawShot(const FVector& Start, const FVector& End, bool 
 
 	MuzzleLight->SetIntensity(14000.f);
 	GetWorldTimerManager().SetTimer(MuzzleTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { MuzzleLight->SetIntensity(0.f); }), 0.04f, false);
+
+	// Where it struck the world: sparks, chips, dust and a bullet hole.
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(DawnRunImpact), false, this);
+		const FVector Dir = (End - Start).GetSafeNormal();
+		if (World->LineTraceSingleByChannel(Hit, End - Dir * 30.f, End + Dir * 30.f, ECC_Visibility, Q) && !Cast<APawn>(Hit.GetActor()))
+		{
+			DawnRunFeel::Impact(World, Hit, Dir);
+		}
+	}
 
 	// Blood when the shot ended on a zombie or a player.
 	TArray<FOverlapResult> Overlaps;
@@ -456,6 +510,7 @@ float ADawnRunCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dama
 	const float Applied = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
 	Health = FMath::Clamp(Health - Applied, 0.f, MaxHealth);
 	OnRep_Health();
+	if (DamageCauser && DamageCauser != this) { ClientHurtFrom(DamageCauser->GetActorLocation()); }
 	if (Health <= 0.f) { SetDowned(true); }
 	return Applied;
 }
@@ -500,7 +555,9 @@ void ADawnRunCharacter::OnRep_Health()
 void ADawnRunCharacter::OnRep_Downed()
 {
 	GetCharacterMovement()->MaxWalkSpeed = bDead ? 0.f : (bDowned ? 120.f : DefaultWalkSpeed);
-	BodyMesh->SetVisibility(!bDead);
+	BodyMesh->SetVisibility(false);   // the animated Puppet is the body now
+	Puppet->SetVisibility(!bDead, true);
+	Puppet->SetDowned(bDowned);
 	// Lay the stand-in body on its side so everyone can read "downed" at a glance.
 	BodyMesh->SetRelativeRotation(bDowned ? FRotator(90.f, 0.f, 0.f) : FRotator::ZeroRotator);
 	BodyMesh->SetRelativeLocation(bDowned ? FVector(0.f, 0.f, -60.f) : FVector::ZeroVector);

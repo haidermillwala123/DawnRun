@@ -70,6 +70,10 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
 	TObjectPtr<UStaticMeshComponent> HeadMesh;
 
+	// The animated body (shamble, reach, lunge, fall apart). BodyMesh/HeadMesh stay hidden behind it.
+	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
+	TObjectPtr<class UDawnRunPuppet> Puppet;
+
 	UPROPERTY(ReplicatedUsing = OnRep_Type)
 	EZombieType Type = EZombieType::Walker;
 

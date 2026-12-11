@@ -3,6 +3,7 @@
 #include "DawnRunCharacter.h"
 #include "DawnRunBeacon.h"
 #include "DawnRunAtmosphere.h"
+#include "DawnRunVisuals.h"
 #include "DawnRunBoss.h"
 #include "DawnRunPickup.h"
 #include "DawnRunGameState.h"
@@ -14,6 +15,7 @@
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
+#include "GameFramework/PlayerController.h"
 
 namespace
 {
@@ -176,6 +178,7 @@ void ADawnRunHUD::DrawHUD()
 	}
 
 	if (GS && DrawCards(GS, W, H)) { return; }
+	if (Me) { DrawDamagePops(Me); DrawHurtMarkers(Me, CX, CY); }
 
 	// Crosshair, with a hit marker (amber hit, red kill).
 	const float Gap = 6.f, Len = 8.f;
@@ -245,6 +248,17 @@ void ADawnRunHUD::DrawHUD()
 			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 			Params.ObjectFlags |= RF_Transient;
 			Atmosphere = GetWorld()->SpawnActor<ADawnRunAtmosphere>(ADawnRunAtmosphere::StaticClass(), FTransform::Identity, Params);
+		}
+		if (!Props.IsValid() && Me)
+		{
+			for (TActorIterator<ADawnRunProps> It(GetWorld()); It; ++It) { Props = *It; }
+			if (!Props.IsValid())
+			{
+				FActorSpawnParameters Params;
+				Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				Params.ObjectFlags |= RF_Transient;
+				Props = GetWorld()->SpawnActor<ADawnRunProps>(ADawnRunProps::StaticClass(), FTransform::Identity, Params);
+			}
 		}
 		DrawObjectiveChange(GS, W, H);
 		if (Me) { DrawPickupTags(Me, W, H); }
@@ -757,4 +771,55 @@ void ADawnRunHUD::UpdateBeacon(ADawnRunGameState* GS, ADawnRunCharacter* Me)
 	const FVector MeLoc = Me->GetActorLocation();
 	const bool bInside = R > 0.f && FVector::Dist2D(MeLoc, Where) <= R && FMath::Abs(MeLoc.Z - Where.Z) < 400.f;
 	Beacon->Show(Where, R, GS->bCureDropped ? Ice : Amber, GS->Phase != ERunPhase::Boss, bInside);
+}
+
+void ADawnRunHUD::DrawDamagePops(ADawnRunCharacter* Me)
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	for (const FDawnRunDamagePop& P : Me->GetDamagePops())
+	{
+		const float Age = Now - P.Time;
+		if (Age > 0.9f || Age < 0.f) { continue; }
+		// Rises and drifts, pops big then settles, fades out at the end.
+		const FVector World = P.Where + FVector(0.f, 0.f, 25.f + Age * 70.f);
+		const FVector S = Project(World);
+		if (S.Z <= 0.f) { continue; }
+		const float Pop = Age < 0.08f ? FMath::Lerp(2.1f, 1.f, Age / 0.08f) : 1.f;
+		const float Alpha = Age > 0.6f ? 1.f - (Age - 0.6f) / 0.3f : 1.f;
+		const float Scale = (P.bKill ? 1.25f : (P.bHead ? 1.15f : 0.95f)) * Pop;
+		const FLinearColor Col = P.bKill ? FLinearColor(1.f, 0.25f, 0.2f, Alpha) : (P.bHead ? FLinearColor(1.f, 0.85f, 0.2f, Alpha) : FLinearColor(1.f, 1.f, 1.f, Alpha));
+		const FString Label = FString::FromInt(P.Amount);
+		Text(Label, S.X + 2.f, S.Y + 2.f, FLinearColor(0.f, 0.f, 0.f, 0.7f * Alpha), Scale, true);   // drop shadow
+		Text(Label, S.X, S.Y, Col, Scale, true);
+	}
+}
+
+void ADawnRunHUD::DrawHurtMarkers(ADawnRunCharacter* Me, float CX, float CY)
+{
+	const float Now = GetWorld()->GetTimeSeconds();
+	APlayerController* PC = GetOwningPlayerController();
+	if (!PC) { return; }
+	const float ViewYaw = PC->GetControlRotation().Yaw;
+	for (const FDawnRunHurt& Hurt : Me->GetHurts())
+	{
+		const float Age = Now - Hurt.Time;
+		if (Age > 1.2f || Age < 0.f) { continue; }
+		const FVector To = Hurt.From - Me->GetActorLocation();
+		// Angle of the attacker relative to where you face: 0 = ahead (top of the circle), 90 = right.
+		const float Rel = FMath::DegreesToRadians(FRotator::NormalizeAxis(To.Rotation().Yaw - ViewYaw));
+		const float A = 0.85f * (1.f - Age / 1.2f);
+		const FLinearColor Red(1.f, 0.1f, 0.06f, A);
+		const float R = 110.f;
+		const FVector2D Dir(FMath::Sin(Rel), -FMath::Cos(Rel));
+		const FVector2D Side(-Dir.Y, Dir.X);
+		const FVector2D Tip = FVector2D(CX, CY) + Dir * (R + 22.f);
+		const FVector2D BaseL = FVector2D(CX, CY) + Dir * R + Side * 26.f;
+		const FVector2D BaseR = FVector2D(CX, CY) + Dir * R - Side * 26.f;
+		// A thick chevron pointing outward toward the attacker.
+		for (float T = 0.f; T <= 6.f; T += 2.f)
+		{
+			DrawLine(BaseL.X - Dir.X * T, BaseL.Y - Dir.Y * T, Tip.X - Dir.X * T, Tip.Y - Dir.Y * T, Red, 3.f);
+			DrawLine(BaseR.X - Dir.X * T, BaseR.Y - Dir.Y * T, Tip.X - Dir.X * T, Tip.Y - Dir.Y * T, Red, 3.f);
+		}
+	}
 }

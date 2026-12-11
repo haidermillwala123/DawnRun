@@ -1,6 +1,7 @@
 #include "DawnRunZombie.h"
 #include "DawnRunFX.h"
 #include "DawnRunAtmosphere.h"
+#include "DawnRunVisuals.h"
 
 #include "AIController.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -112,6 +113,9 @@ ADawnRunZombie::ADawnRunZombie()
 	HeadMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	HeadMesh->SetCanEverAffectNavigation(false);
 	if (Sphere.Succeeded()) { HeadMesh->SetStaticMesh(Sphere.Object); }
+
+	Puppet = CreateDefaultSubobject<UDawnRunPuppet>(TEXT("Puppet"));
+	Puppet->SetupAttachment(GetCapsuleComponent());
 }
 
 void ADawnRunZombie::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -160,6 +164,21 @@ void ADawnRunZombie::ApplyLook()
 	if (UMaterialInstanceDynamic* M = BodyMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), S.Body); }
 	if (UMaterialInstanceDynamic* M = HeadMesh->CreateDynamicMaterialInstance(0)) { M->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.45f, 0.42f, 0.36f)); }
 	SetActorScale3D(FVector(S.Scale));
+
+	// Animated body: rotting skin with a per-zombie variation, torn clothes in the type's colour.
+	if (GetNetMode() != NM_DedicatedServer)
+	{
+		using EStyle = UDawnRunPuppet::EStyle;
+		const EStyle Style = Type == EZombieType::Runner ? EStyle::Runner
+			: (Type == EZombieType::Brute || Type == EZombieType::Boss) ? EStyle::Brute
+			: Type == EZombieType::Grabber ? EStyle::Grabber : EStyle::Walker;
+		const float V = FMath::FRandRange(0.85f, 1.15f);
+		const FLinearColor Skin = (Type == EZombieType::Grabber ? FLinearColor(0.42f, 0.4f, 0.36f) : FLinearColor(0.3f, 0.33f, 0.25f)) * V;
+		Puppet->Build(Style, GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), Skin, S.Body * 1.4f, FLinearColor(0.09f, 0.03f, 0.025f));
+		Puppet->SetStyle(Style);
+		BodyMesh->SetVisibility(false);
+		HeadMesh->SetVisibility(false);
+	}
 	if (Type == EZombieType::Brute) { BuildBruteArmor(); }
 	if (!bRoared && (Type == EZombieType::Brute || Type == EZombieType::Boss))
 	{
@@ -423,9 +442,12 @@ void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDi
 	for (UStaticMeshComponent* Part : ArmorParts) { if (Part) { Part->SetVisibility(false); } }
 	if (BackSpot) { BackSpot->SetVisibility(false); }
 	DawnRunFX::BloodPool(GetWorld(), GetActorLocation(), GetActorScale3D().X);
+	const bool bPuppet = Puppet && Puppet->IsBuilt();
+	if (bPuppet) { Puppet->Ragdoll(FVector(HitDirection), bHeadshot); }
 	if (bHeadshot) { DawnRunFX::Blood(GetWorld(), GetActorLocation() + FVector(0, 0, 70.f) * GetActorScale3D().Z, FVector(HitDirection), 2.f); }
 	for (UStaticMeshComponent* Piece : { BodyMesh.Get(), HeadMesh.Get() })
 	{
+		if (bPuppet) { break; }   // the puppet's parts fall instead
 		Piece->SetCollisionProfileName(TEXT("PhysicsActor"));
 		Piece->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		// Shots trace Visibility. The PhysicsActor profile blocks it, so for 6 s every corpse soaked up
@@ -437,6 +459,7 @@ void ADawnRunZombie::MulticastDie_Implementation(FVector_NetQuantizeNormal HitDi
 	if (Type == EZombieType::Brute || Type == EZombieType::Boss) { DawnRunFX::Sound(GetWorld(), TEXT("S_Brute_Roar"), GetActorLocation(), 1.f, 0.6f); }
 	else { DawnRunFX::Sound(GetWorld(), TEXT("S_Zombie_Death"), GetActorLocation(), 0.9f, Type == EZombieType::Runner ? 1.15f : 1.f, 4); }
 	const FVector Dir = FVector(HitDirection);
+	if (bPuppet) { return; }
 	BodyMesh->AddImpulse(Dir * 300.f + FVector(0, 0, 80.f), NAME_None, true);
 	// Limb pop: a headshot sends the head flying.
 	HeadMesh->AddImpulse(Dir * (bHeadshot ? 900.f : 200.f) + FVector(0, 0, bHeadshot ? 500.f : 100.f), NAME_None, true);
@@ -448,7 +471,8 @@ void ADawnRunZombie::BuildBruteArmor()
 	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 	UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 	if (!Cube || !Sphere) { return; }
-	USceneComponent* Root = GetCapsuleComponent();
+	// Armor rides on the animated torso when there is one, so it leans and sways with the body.
+	USceneComponent* Root = (Puppet && Puppet->GetSpine()) ? Puppet->GetSpine() : static_cast<USceneComponent*>(GetCapsuleComponent());
 
 	// Hunched: head low and forward, like it is leading with its shoulders.
 	HeadMesh->SetRelativeLocation(FVector(18.f, 0.f, 58.f));
@@ -556,6 +580,7 @@ void ADawnRunZombie::MulticastAttack_Implementation()
 	case EZombieType::Grabber: DawnRunFX::Sound(GetWorld(), TEXT("S_Grabber_Pin"), GetActorLocation(), 1.f, 1.1f); break;
 	default:                   DawnRunFX::Sound(GetWorld(), TEXT("S_Zombie_Attack"), GetActorLocation(), 0.9f, 1.f, 4); break;
 	}
+	if (Puppet) { Puppet->Attack(); }
 	// Lunge the head forward so a hit reads even without animation.
 	HeadMesh->SetRelativeLocation(FVector(28.f, 0.f, 66.f));
 	FTimerHandle Reset;

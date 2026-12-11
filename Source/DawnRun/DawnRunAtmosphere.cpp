@@ -2,6 +2,8 @@
 
 #include "DawnRunFX.h"
 #include "Components/AudioComponent.h"
+#include "Components/DecalComponent.h"
+#include "TimerManager.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -23,6 +25,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
+#include "UObject/StrongObjectPtr.h"
 
 TWeakObjectPtr<ADawnRunAtmosphere> ADawnRunAtmosphere::Current;
 
@@ -136,6 +139,32 @@ void ADawnRunFadeFX::InitBall(float StartSize, float EndSize, const FLinearColor
 	Tick(0.f);
 }
 
+void ADawnRunFadeFX::InitDebris(UStaticMesh* InMesh, const FVector& SizeCm, UMaterialInterface* Material, const FVector& InVelocity, float InLife, bool bInGravity, bool bInGlowFade)
+{
+	bRing = false;
+	bDebris = true;
+	bGravity = bInGravity;
+	bGlowFade = bInGlowFade;
+	Life = FMath::Max(InLife, 0.05f);
+	Velocity = InVelocity;
+	DebrisSize = SizeCm / 100.f;
+	Spin = FRotator(FMath::FRandRange(-900.f, 900.f), FMath::FRandRange(-900.f, 900.f), FMath::FRandRange(-900.f, 900.f));
+	if (InMesh) { Ball->SetStaticMesh(InMesh); }
+	if (bGlowFade)
+	{
+		MID = GlowMaterial() ? UMaterialInstanceDynamic::Create(GlowMaterial(), this) : nullptr;
+		if (MID) { Ball->SetMaterial(0, MID); }
+	}
+	else if (Material)
+	{
+		Ball->SetMaterial(0, Material);
+	}
+	Ball->SetRelativeScale3D(DebrisSize);
+	Ball->SetRelativeRotation(FRotator(FMath::FRandRange(0.f, 360.f), FMath::FRandRange(0.f, 360.f), 0.f));
+	Ball->SetVisibility(true);
+	SetLifeSpan(Life + 0.1f);
+}
+
 void ADawnRunFadeFX::InitLightFlash(float Radius, const FLinearColor& InColor, float Intensity, float InLife)
 {
 	Life = FMath::Max(InLife, 0.05f);
@@ -182,6 +211,27 @@ void ADawnRunFadeFX::Tick(float DeltaSeconds)
 		Layout(FMath::Lerp(R0, R1, Grow));
 		if (bFlicker) { Fade *= 0.6f + 0.4f * FMath::Abs(FMath::Sin(Age * 22.f)); }
 		if (MID) { MID->SetVectorParameterValue(TEXT("Color"), Color * Fade); }
+	}
+	else if (bDebris)
+	{
+		if (bGravity) { Velocity.Z -= 980.f * DeltaSeconds; }
+		const FVector Step = Velocity * DeltaSeconds;
+		// Bounce once off the floor, losing most of the speed.
+		FHitResult Hit;
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(DawnRunDebris), false);
+		if (bGravity && GetWorld()->LineTraceSingleByChannel(Hit, GetActorLocation(), GetActorLocation() + Step, ECC_WorldStatic, Q))
+		{
+			SetActorLocation(Hit.ImpactPoint + Hit.ImpactNormal * 0.5f);
+			Velocity = FMath::GetReflectionVector(Velocity, Hit.ImpactNormal) * 0.3f;
+			Spin *= 0.4f;
+		}
+		else
+		{
+			AddActorWorldOffset(Step);
+		}
+		Ball->AddLocalRotation(Spin * DeltaSeconds);
+		if (bGlowFade && MID) { MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(30.f, 12.f, 2.f) * Fade * Fade); }
+		if (bGlowFade) { Ball->SetRelativeScale3D(DebrisSize * FMath::Max(Fade, 0.2f)); }
 	}
 	else
 	{
@@ -598,4 +648,125 @@ void DawnRunFeel::Footstep(UWorld* World, const FVector& Feet, ESurface Surface,
 {
 	const TCHAR* Name = Surface == ESurface::Metal ? TEXT("S_Step_Metal") : Surface == ESurface::Tile ? TEXT("S_Step_Tile") : TEXT("S_Step_Concrete");
 	DawnRunFX::Sound(World, Name, Feet, Volume, Pitch, 6);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Casings and impacts
+
+namespace
+{
+	TArray<TWeakObjectPtr<UDecalComponent>> Holes;
+	constexpr int32 MaxHoles = 80;
+
+	UMaterialInterface* LoadMatOnce(const TCHAR* Path)
+	{
+		static TMap<FString, TStrongObjectPtr<UMaterialInterface>> Cache;
+		if (TStrongObjectPtr<UMaterialInterface>* F = Cache.Find(Path)) { return F->Get(); }
+		UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		Cache.Add(Path, TStrongObjectPtr<UMaterialInterface>(M));
+		return M;
+	}
+
+	UMaterialInterface* BrassMaterial(bool bShell)
+	{
+		static TStrongObjectPtr<UMaterialInstanceDynamic> Brass;
+		static TStrongObjectPtr<UMaterialInstanceDynamic> Red;
+		TStrongObjectPtr<UMaterialInstanceDynamic>& Slot = bShell ? Red : Brass;
+		if (!Slot.IsValid())
+		{
+			UMaterialInterface* Parent = LoadMatOnce(TEXT("/Game/Materials/M_Prop.M_Prop"));
+			if (!Parent) { Parent = LoadMatOnce(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")); }
+			if (!Parent) { return nullptr; }
+			UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(Parent, GetTransientPackage());
+			M->SetVectorParameterValue(TEXT("Color"), bShell ? FLinearColor(0.5f, 0.04f, 0.03f) : FLinearColor(0.8f, 0.55f, 0.2f));
+			M->SetScalarParameterValue(TEXT("Roughness"), 0.3f);
+			M->SetScalarParameterValue(TEXT("Metallic"), bShell ? 0.f : 1.f);
+			Slot.Reset(M);
+		}
+		return Slot.Get();
+	}
+
+	UStaticMesh* ShapeMesh(const TCHAR* Name)
+	{
+		static TMap<FString, TStrongObjectPtr<UStaticMesh>> Cache;
+		if (TStrongObjectPtr<UStaticMesh>* F = Cache.Find(Name)) { return F->Get(); }
+		UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Engine/BasicShapes/%s.%s"), Name, Name));
+		Cache.Add(Name, TStrongObjectPtr<UStaticMesh>(M));
+		return M;
+	}
+}
+
+void DawnRunFeel::Shell(UWorld* World, const FVector& Port, const FVector& Right, bool bShotgunShell)
+{
+	if (!IsCosmetic(World)) { return; }
+	if (ADawnRunFadeFX* FX = SpawnFade(World, Port))
+	{
+		const FVector Vel = Right * FMath::FRandRange(180.f, 280.f) + FVector(0, 0, FMath::FRandRange(160.f, 260.f)) - FVector::CrossProduct(Right, FVector::UpVector) * FMath::FRandRange(-40.f, 20.f);
+		const FVector Size = bShotgunShell ? FVector(2.f, 2.f, 6.5f) : FVector(1.f, 1.f, 3.f);
+		FX->InitDebris(ShapeMesh(TEXT("Cylinder")), Size, BrassMaterial(bShotgunShell), Vel, 1.4f, true, false);
+	}
+	// The casing lands a moment later.
+	FTimerHandle T;
+	TWeakObjectPtr<UWorld> W = World;
+	const FVector Where = Port - FVector(0, 0, 140.f);
+	World->GetTimerManager().SetTimer(T, FTimerDelegate::CreateLambda([W, Where]()
+	{
+		if (W.IsValid()) { DawnRunFX::Sound(W.Get(), TEXT("S_Step_Metal"), Where, 0.12f, 2.6f, 6); }
+	}), FMath::FRandRange(0.45f, 0.6f), false);
+}
+
+void DawnRunFeel::Impact(UWorld* World, const FHitResult& Hit, const FVector& ShotDir)
+{
+	if (!IsCosmetic(World) || !Hit.bBlockingHit) { return; }
+	const FVector N = Hit.ImpactNormal;
+	const ESurface Surface = SurfaceUnder(World, Hit.ImpactPoint + N * 5.f, nullptr);
+	const UPrimitiveComponent* C = Hit.GetComponent();
+	const FString Mat = (C && C->GetMaterial(0)) ? C->GetMaterial(0)->GetName() : FString();
+	const bool bMetal = Surface == ESurface::Metal || Mat.Contains(TEXT("Metal")) || Mat.Contains(TEXT("Chrome")) || Mat.Contains(TEXT("Fence")) || Mat.Contains(TEXT("CarPaint"));
+	const FVector Bounce = FMath::GetReflectionVector(ShotDir.GetSafeNormal(), N);
+
+	// Sparks: bright, fast, falling (more off metal).
+	const int32 Sparks = bMetal ? 7 : 2;
+	for (int32 i = 0; i < Sparks; ++i)
+	{
+		if (ADawnRunFadeFX* FX = SpawnFade(World, Hit.ImpactPoint + N * 2.f))
+		{
+			const FVector V = FMath::VRandCone(Bounce, FMath::DegreesToRadians(35.f)) * FMath::FRandRange(400.f, 1000.f);
+			FX->InitDebris(ShapeMesh(TEXT("Sphere")), FVector(1.2f), nullptr, V, FMath::FRandRange(0.15f, 0.35f), true, true);
+		}
+	}
+	// Chips and a puff of dust off stone, plaster and floors.
+	if (!bMetal)
+	{
+		DustPuff(World, Hit.ImpactPoint + N * 6.f, FMath::FRandRange(26.f, 40.f), N * 60.f);
+		for (int32 i = 0; i < 3; ++i)
+		{
+			if (ADawnRunFadeFX* FX = SpawnFade(World, Hit.ImpactPoint + N * 2.f))
+			{
+				const FVector V = FMath::VRandCone(N, FMath::DegreesToRadians(50.f)) * FMath::FRandRange(150.f, 380.f);
+				FX->InitDebris(ShapeMesh(TEXT("Cube")), FVector(FMath::FRandRange(0.8f, 1.6f)), C ? C->GetMaterial(0) : nullptr, V, 0.8f, true, false);
+			}
+		}
+	}
+
+	// Bullet hole that fades after a while (budgeted, oldest first).
+	if (UMaterialInterface* HoleMat = LoadMatOnce(TEXT("/Game/Materials/M_BulletHole.M_BulletHole")))
+	{
+		FRotator Rot = (-N).Rotation();
+		Rot.Roll = FMath::FRandRange(-180.f, 180.f);
+		const float Size = FMath::FRandRange(3.f, 4.5f);
+		if (UDecalComponent* D = UGameplayStatics::SpawnDecalAtLocation(World, HoleMat, FVector(4.f, Size, Size), Hit.ImpactPoint, Rot, 0.f))
+		{
+			D->SetFadeOut(20.f, 5.f, true);
+			D->SetFadeScreenSize(0.001f);
+			Holes.RemoveAll([](const TWeakObjectPtr<UDecalComponent>& H) { return !H.IsValid(); });
+			Holes.Add(D);
+			while (Holes.Num() > MaxHoles)
+			{
+				if (UDecalComponent* Old = Holes[0].Get()) { Old->DestroyComponent(); }
+				Holes.RemoveAt(0);
+			}
+		}
+	}
+	DawnRunFX::Sound(World, bMetal ? TEXT("S_Step_Metal") : TEXT("S_Step_Concrete"), Hit.ImpactPoint, 0.35f, bMetal ? 2.2f : 1.8f, 6);
 }

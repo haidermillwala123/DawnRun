@@ -30,6 +30,10 @@ private:
 	// Floating tags on nearby pickups and guns, and the E prompt.
 	void DrawPickupTags(class ADawnRunCharacter* Me, float W, float H);
 	void UpdateBeacon(class ADawnRunGameState* GS, class ADawnRunCharacter* Me);
+	// Floating damage numbers and red markers pointing at whatever hit you.
+	void DrawDamagePops(class ADawnRunCharacter* Me);
+	void DrawHurtMarkers(class ADawnRunCharacter* Me, float CX, float CY);
+	TWeakObjectPtr<class ADawnRunProps> Props;
 
 	// Last Vale line and ping already heard, so each plays its sound once.
 	float HeardValeTime = -1.f;
