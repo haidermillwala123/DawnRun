@@ -120,6 +120,7 @@ public:
 private:
 	UPROPERTY(Transient) TObjectPtr<USceneComponent> Pivot;     // animated
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Gun;
+	UPROPERTY(Transient) TObjectPtr<class USkeletalMeshComponent> GunSk;   // rigged Fab gun (bullpup), rides on Gun
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Mag;
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> HandR;
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> HandL;

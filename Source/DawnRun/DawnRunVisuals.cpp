@@ -2,6 +2,9 @@
 
 #include "DawnRunMarker.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimSequenceBase.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
@@ -436,6 +439,14 @@ void UDawnRunGunRig::EnsureParts()
 	Pivot->SetupAttachment(this);
 	Pivot->RegisterComponent();
 	Gun = Make(Pivot);
+	GunSk = NewObject<USkeletalMeshComponent>(Owner);
+	GunSk->SetupAttachment(Gun);
+	Quiet(GunSk);
+	GunSk->SetOnlyOwnerSee(true);
+	GunSk->SetCastShadow(false);
+	GunSk->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	GunSk->SetVisibility(false);
+	GunSk->RegisterComponent();
 	Mag = Make(Gun);
 	HandR = Make(Pivot);
 	HandL = Make(Pivot);
@@ -497,10 +508,52 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	GunOffset = bPistol ? FVector(38.f, 12.f, -17.f) : FVector(36.f, 15.f, -21.f);
 	BaseOffset = bKnife ? FVector(32.f, 14.f, -17.f) : GunOffset;
 
-	UStaticMesh* M = DawnRunArt::Mesh(DawnRunArt::GunMeshName(W));
-	bHasModel = M != nullptr;
+	// Textured Fab guns where a pack has one: the rigged bullpup (own fire and reload clips) for the rifle and SMG,
+	// the M1911 for both pistols. Facing: the bullpup is modelled along Y, the M1911 along X.
+	constexpr float BullpupYaw = -90.f;
+	constexpr float PistolYaw = 180.f;
+	const bool bBullpup = W == EWeapon::AssaultRifle || W == EWeapon::SMG;
+	USkeletalMesh* Bullpup = bBullpup ? Cached<USkeletalMesh>(TEXT("/Game/assault_rifle_bull/mesh/SKEL_assault_rifle_bullpup.SKEL_assault_rifle_bullpup")) : nullptr;
+	UStaticMesh* M1911 = bPistol ? Cached<UStaticMesh>(TEXT("/Game/M1911/Meshes/NonRigged_M1911.NonRigged_M1911")) : nullptr;
+	GunSk->SetVisibility(Bullpup != nullptr && !bKnife);
+	GunSk->Stop();
+	Gun->SetRelativeRotation(FRotator::ZeroRotator);
+	Gun->EmptyOverrideMaterials();
+	float ForeX = bPistol ? 1.f : Length * 0.5f;
+
+	UStaticMesh* M = (Bullpup || M1911) ? nullptr : DawnRunArt::Mesh(DawnRunArt::GunMeshName(W));
+	bHasModel = M != nullptr || Bullpup || M1911;
 	float S = 1.f;
-	if (M)
+	if (Bullpup)
+	{
+		// Grip at the rig origin (like the Blender guns): a bullpup's grip sits ~55% back from the muzzle.
+		Gun->SetStaticMesh(nullptr);
+		Gun->SetRelativeScale3D(FVector(1.f));
+		Gun->SetRelativeLocation(FVector::ZeroVector);
+		const FBoxSphereBounds B = Bullpup->GetBounds();
+		const float BS = Length / FMath::Max(B.BoxExtent.Y * 2.f, 1.f);
+		const FRotator Rot(0.f, BullpupYaw, 0.f);
+		GunSk->SetSkeletalMesh(Bullpup);
+		GunSk->SetRelativeRotation(Rot);
+		GunSk->SetRelativeScale3D(FVector(BS));
+		GunSk->SetRelativeLocation(FVector(-0.05f * Length, 0.f, 2.f) - Rot.RotateVector(B.Origin) * BS);
+		Flash->SetRelativeLocation(FVector(0.45f * Length + 2.f, 0.f, 3.f));
+		Flash->SetRelativeScale3D(FVector(0.16f, 0.1f, 0.1f));
+		ForeX = Length * 0.28f;   // handguard is short on a bullpup
+	}
+	else if (M1911)
+	{
+		const FBox B = M1911->GetBoundingBox();
+		S = Length / FMath::Max(B.GetSize().X, 1.f);
+		Gun->SetStaticMesh(M1911);
+		Gun->SetRelativeScale3D(FVector(S));
+		Gun->SetRelativeRotation(FRotator(0.f, PistolYaw, 0.f));
+		Gun->SetRelativeLocation(FVector::ZeroVector);
+		const float TipX = PistolYaw == 0.f ? B.Max.X + 1.f : B.Min.X - 1.f;
+		Flash->SetRelativeLocation(FVector(TipX, 0.f, B.Max.Z - 2.f));
+		Flash->SetRelativeScale3D(FVector(0.16f, 0.1f, 0.1f) / FMath::Max(S, 0.01f));
+	}
+	else if (M)
 	{
 		S = DawnRunArt::FitScale(M, 0, Length);
 		Gun->SetStaticMesh(M);
@@ -525,6 +578,7 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	const TCHAR* MagName = DawnRunArt::MagMeshName(W);
 	UStaticMesh* MagMesh = (M && MagName) ? DawnRunArt::Mesh(MagName) : nullptr;
 	Mag->SetVisibility(MagMesh != nullptr);
+	if (!MagMesh) { Mag->SetStaticMesh(nullptr); }   // else reload and knife-swap would show the last gun's mag
 	if (MagMesh)
 	{
 		Mag->SetStaticMesh(MagMesh);
@@ -538,9 +592,12 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	}
 
 	// Muzzle flash at the tip of the barrel (mesh-local units, then undo the gun's scale for its size).
-	const float Tip = M ? M->GetBoundingBox().Max.X : 50.f;
-	Flash->SetRelativeLocation(FVector(Tip + 2.f, 0.f, M ? 6.5f : 0.f));
-	Flash->SetRelativeScale3D(FVector(0.16f, 0.1f, 0.1f) / FMath::Max(M ? S : 1.f, 0.01f));
+	if (!Bullpup && !M1911)
+	{
+		const float Tip = M ? M->GetBoundingBox().Max.X : 50.f;
+		Flash->SetRelativeLocation(FVector(Tip + 2.f, 0.f, M ? 6.5f : 0.f));
+		Flash->SetRelativeScale3D(FVector(0.16f, 0.1f, 0.1f) / FMath::Max(M ? S : 1.f, 0.01f));
+	}
 
 	// Hands: right on the grip (forearm pointing back toward the camera), left on the handguard.
 	// The forearm hangs down its -Z with the hand at the end; pitch past 90 points it forward and slightly up.
@@ -548,12 +605,12 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	const FRotator RightRot(100.f, -15.f, 0.f);   // forearm rises from a low elbow at the right
 	HandR->SetRelativeRotation(RightRot);
 	HandR->SetRelativeLocation(-RightRot.RotateVector(FVector(0.f, 0.f, -HandLen)) + FVector(0.f, 0.f, -3.f));
-	const FVector Fore(bPistol ? 1.f : Length * 0.5f, bPistol ? -2.f : 0.f, bPistol ? -4.f : 0.f);
+	const FVector Fore(ForeX, bPistol ? -2.f : 0.f, bPistol ? -4.f : 0.f);
 	const FRotator LeftRot(95.f, 28.f, 0.f);
 	HandL->SetRelativeRotation(LeftRot);
 	HandL->SetRelativeLocation(Fore - LeftRot.RotateVector(FVector(0.f, 0.f, -HandLen)));
 	// A gun picked up with the knife drawn stays on the back until the player switches to it.
-	if (bKnife) { Gun->SetVisibility(false); Mag->SetVisibility(false); HandL->SetVisibility(false); }
+	if (bKnife) { Gun->SetVisibility(false); GunSk->SetVisibility(false); Mag->SetVisibility(false); HandL->SetVisibility(false); }
 }
 
 void UDawnRunGunRig::SetKnife(bool bInKnife)
@@ -566,6 +623,7 @@ void UDawnRunGunRig::SetKnife(bool bInKnife)
 	SlashAge = 10.f;
 	BaseOffset = bKnife ? FVector(32.f, 14.f, -17.f) : GunOffset;
 	Gun->SetVisibility(!bKnife);
+	GunSk->SetVisibility(!bKnife && GunSk->GetSkeletalMeshAsset() != nullptr && (Weapon == EWeapon::AssaultRifle || Weapon == EWeapon::SMG));
 	Mag->SetVisibility(!bKnife && Mag->GetStaticMesh() != nullptr && Weapon != EWeapon::Shotgun);
 	HandL->SetVisibility(!bKnife && HandL->GetStaticMesh() != nullptr);
 	Blade->SetVisibility(bKnife);
@@ -578,6 +636,11 @@ void UDawnRunGunRig::Kick(float Strength)
 	RecoilVel += FVector(-90.f * K, FMath::FRandRange(-8.f, 8.f) * K, 14.f * K);
 	RecoilRotVel += FVector(260.f * K, FMath::FRandRange(-70.f, 70.f) * K, FMath::FRandRange(-120.f, 120.f) * K);
 	FlashAge = 0.f;
+	if (GunSk && GunSk->IsVisible())
+	{
+		GunSk->PlayAnimation(Cached<UAnimSequenceBase>(TEXT("/Game/assault_rifle_bull/animation/Anim_fire.Anim_fire")), false);
+		GunSk->SetPlayRate(1.f);
+	}
 	if (Flash)
 	{
 		Flash->SetVisibility(true);
@@ -589,6 +652,13 @@ void UDawnRunGunRig::StartReload(float Seconds)
 {
 	ReloadLength = FMath::Max(Seconds, 0.3f);
 	ReloadAge = 0.f;
+	// The bullpup's own mag-swap clip, stretched to the reload time.
+	UAnimSequenceBase* Clip = (GunSk && GunSk->IsVisible()) ? Cached<UAnimSequenceBase>(TEXT("/Game/assault_rifle_bull/animation/Anim_mag_reload.Anim_mag_reload")) : nullptr;
+	if (Clip)
+	{
+		GunSk->PlayAnimation(Clip, false);
+		GunSk->SetPlayRate(Clip->GetPlayLength() / ReloadLength);
+	}
 }
 
 FVector UDawnRunGunRig::GetMuzzle() const
