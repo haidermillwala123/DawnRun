@@ -461,7 +461,10 @@ def terrain():
         mc = m.static_mesh_component
         mc.set_collision_profile_name("BlockAll")  # walkable and on the navmesh, but not cover (not in SOLID)
         mc.set_editor_property("can_ever_affect_navigation", True)
-        mc.set_editor_property("cast_shadow", True)
+        # A squashed, mostly buried sphere shadows and occludes (distance fields) its own visible cap: in game the
+        # mounds read as black blobs. Lit like the flat ground instead.
+        mc.set_editor_property("cast_shadow", False)
+        mc.set_editor_property("affect_distance_field_lighting", False)
         keep.append((x, y))  # no two mounds on top of each other
         made += 1
     unreal.log(f"DAWNRUN_TERRAIN_OK {made} mounds")

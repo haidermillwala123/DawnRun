@@ -121,6 +121,14 @@ private:
 	UPROPERTY(Transient) TObjectPtr<USceneComponent> Pivot;     // animated
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Gun;
 	UPROPERTY(Transient) TObjectPtr<class USkeletalMeshComponent> GunSk;   // rigged Fab gun (bullpup), rides on Gun
+	// Textured arms (QuantumCharacter T-pose module) bent onto the gun by two-bone IK; the block forearms are the fallback.
+	UPROPERTY(Transient) TObjectPtr<class UPoseableMeshComponent> Arms;
+	FName ArmBones[6];          // upper, lower, hand: right then left
+	FTransform ArmRef[6];       // reference pose, component space
+	bool bArms = false;
+	FVector ArmFore = FVector::ZeroVector;   // left-hand spot on the current gun (rig pivot space)
+	void InitArms();
+	void PoseArms(const FVector& RightWrist, const FVector& LeftWrist);
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Mag;
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> HandR;
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> HandL;

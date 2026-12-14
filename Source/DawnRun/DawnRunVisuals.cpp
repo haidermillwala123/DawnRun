@@ -3,6 +3,7 @@
 #include "DawnRunMarker.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/PoseableMeshComponent.h"
 #include "Animation/AnimSequenceBase.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
@@ -491,6 +492,106 @@ void UDawnRunGunRig::EnsureParts()
 			Hand->SetVisibility(false);
 		}
 	}
+	InitArms();
+}
+
+void UDawnRunGunRig::InitArms()
+{
+	USkeletalMesh* Mesh = Cached<USkeletalMesh>(TEXT("/Game/QuantumCharacter/Mesh/Modules/SKM_Arms.SKM_Arms"));
+	if (!Mesh) { return; }
+	Arms = NewObject<UPoseableMeshComponent>(GetOwner());
+	Arms->SetupAttachment(Pivot);
+	Quiet(Arms);
+	Arms->SetOnlyOwnerSee(true);
+	Arms->SetCastShadow(false);
+	Arms->SetSkinnedAssetAndUpdate(Mesh);
+	Arms->RegisterComponent();
+	// Bone names differ between rigs (UE mannequin, Mixamo): match by name.
+	auto Find = [this](std::initializer_list<const TCHAR*> Keys) -> FName
+	{
+		for (int32 i = 0; i < Arms->GetNumBones(); ++i)
+		{
+			const FString N = Arms->GetBoneName(i).ToString().ToLower();
+			for (const TCHAR* K : Keys) { if (N == K) { return Arms->GetBoneName(i); } }
+		}
+		return NAME_None;
+	};
+	ArmBones[0] = Find({ TEXT("upperarm_r"), TEXT("rightarm"), TEXT("mixamorig:rightarm") });
+	ArmBones[1] = Find({ TEXT("lowerarm_r"), TEXT("rightforearm"), TEXT("mixamorig:rightforearm") });
+	ArmBones[2] = Find({ TEXT("hand_r"), TEXT("righthand"), TEXT("mixamorig:righthand") });
+	ArmBones[3] = Find({ TEXT("upperarm_l"), TEXT("leftarm"), TEXT("mixamorig:leftarm") });
+	ArmBones[4] = Find({ TEXT("lowerarm_l"), TEXT("leftforearm"), TEXT("mixamorig:leftforearm") });
+	ArmBones[5] = Find({ TEXT("hand_l"), TEXT("lefthand"), TEXT("mixamorig:lefthand") });
+	for (int32 i = 0; i < 6; ++i)
+	{
+		if (ArmBones[i].IsNone())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("DawnRun: arms mesh bone %d not found (%d bones, first %s); using block forearms"),
+				i, Arms->GetNumBones(), Arms->GetNumBones() > 0 ? *Arms->GetBoneName(0).ToString() : TEXT("-"));
+			Arms->DestroyComponent();
+			Arms = nullptr;
+			return;
+		}
+		ArmRef[i] = Arms->GetBoneTransformByName(ArmBones[i], EBoneSpaces::ComponentSpace);
+	}
+	bArms = true;
+	HandR->SetVisibility(false);
+	HandL->SetVisibility(false);
+}
+
+void UDawnRunGunRig::PoseArms(const FVector& RightWrist, const FVector& LeftWrist)
+{
+	constexpr float FingerCurl = 55.f;
+	if (!bArms) { return; }
+	// Face the rig's +X with the right arm on +Y (works whichever way the mesh was modelled), scaled up like
+	// most shooters' view arms, shoulders a little below and behind the camera.
+	constexpr float ArmScale = 1.4f;
+	FRotator Rot(0.f, -90.f, 0.f);
+	if (Rot.RotateVector(ArmRef[0].GetLocation()).Y < Rot.RotateVector(ArmRef[3].GetLocation()).Y) { Rot.Yaw = 90.f; }
+	const FVector Mid = (ArmRef[0].GetLocation() + ArmRef[3].GetLocation()) * 0.5f;
+	const FVector ShouldersCam(0.f, 0.f, -30.f);   // camera-local
+	Arms->SetRelativeRotation(Rot);
+	Arms->SetRelativeScale3D(FVector(ArmScale));
+	Arms->SetRelativeLocation(ShouldersCam - BaseOffset - Rot.RotateVector(Mid) * ArmScale);
+
+	const FTransform Rel = Arms->GetRelativeTransform();
+	auto Solve = [&](int32 U, const FVector& TargetPivot, const FVector& PolePivot, float TwistDeg)
+	{
+		const FVector T = Rel.InverseTransformPosition(TargetPivot);
+		const FVector Pole = Rel.InverseTransformVectorNoScale(PolePivot).GetSafeNormal();
+		const FVector S = ArmRef[U].GetLocation(), E0 = ArmRef[U + 1].GetLocation(), H0 = ArmRef[U + 2].GetLocation();
+		const float A = FVector::Dist(S, E0), B = FVector::Dist(E0, H0);
+		FVector D = T - S;
+		const float Dist = FMath::Clamp(D.Size(), FMath::Abs(A - B) + 1.f, (A + B) * 0.995f);
+		D = D.GetSafeNormal();
+		// Law of cosines: how far along the shoulder-wrist line the elbow sits, and how far off it.
+		const float Along = (A * A + Dist * Dist - B * B) / (2.f * Dist);
+		const float Off = FMath::Sqrt(FMath::Max(A * A - Along * Along, 0.f));
+		const FVector P = (Pole - D * FVector::DotProduct(Pole, D)).GetSafeNormal();
+		const FVector E = S + D * Along + P * Off;
+		const FVector H = S + D * Dist;
+		const FQuat QU = FQuat::FindBetweenNormals((E0 - S).GetSafeNormal(), (E - S).GetSafeNormal());
+		const FQuat QL = FQuat::FindBetweenNormals((H0 - E0).GetSafeNormal(), (H - E).GetSafeNormal());
+		Arms->SetBoneRotationByName(ArmBones[U], (QU * ArmRef[U].GetRotation()).Rotator(), EBoneSpaces::ComponentSpace);
+		Arms->SetBoneRotationByName(ArmBones[U + 1], (QL * ArmRef[U + 1].GetRotation()).Rotator(), EBoneSpaces::ComponentSpace);
+		// The T-pose hand is palm down: turn it about the forearm so it can wrap the gun.
+		const FQuat Twist((H - E).GetSafeNormal(), FMath::DegreesToRadians(TwistDeg));
+		Arms->SetBoneRotationByName(ArmBones[U + 2], (Twist * QL * ArmRef[U + 2].GetRotation()).Rotator(), EBoneSpaces::ComponentSpace);
+	};
+	Solve(0, RightWrist, FVector(-0.3f, 0.7f, -1.f), 90.f);     // right elbow down and out; palm turned onto the grip
+	Solve(3, LeftWrist, FVector(-0.2f, -0.6f, -1.f), 160.f);    // left elbow down and out; palm up under the handguard
+
+	// Curl every finger joint (thumb less) so the hands hold rather than lie flat.
+	const FReferenceSkeleton& RefSkel = Arms->GetSkinnedAsset()->GetRefSkeleton();
+	for (int32 i = 0; i < Arms->BoneSpaceTransforms.Num() && i < RefSkel.GetNum(); ++i)
+	{
+		const FString N = RefSkel.GetBoneName(i).ToString().ToLower();
+		const bool bThumb = N.Contains(TEXT("thumb"));
+		if (!bThumb && !N.Contains(TEXT("index")) && !N.Contains(TEXT("middle")) && !N.Contains(TEXT("ring")) && !N.Contains(TEXT("pinky"))) { continue; }
+		const FQuat Curl(FVector::YAxisVector, FMath::DegreesToRadians(bThumb ? 20.f : FingerCurl));
+		Arms->BoneSpaceTransforms[i].SetRotation(RefSkel.GetRefBonePose()[i].GetRotation() * Curl);
+	}
+	Arms->MarkRefreshTransformDirty();
 }
 
 void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
@@ -515,14 +616,21 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	const bool bBullpup = W == EWeapon::AssaultRifle || W == EWeapon::SMG;
 	USkeletalMesh* Bullpup = bBullpup ? Cached<USkeletalMesh>(TEXT("/Game/assault_rifle_bull/mesh/SKEL_assault_rifle_bullpup.SKEL_assault_rifle_bullpup")) : nullptr;
 	UStaticMesh* M1911 = bPistol ? Cached<UStaticMesh>(TEXT("/Game/M1911/Meshes/NonRigged_M1911.NonRigged_M1911")) : nullptr;
+	// Long guns from the Fab packs, own materials: the AK (modelled along Y, muzzle +Y) for the LMG and marksman rifle,
+	// the pump shotgun (along X, muzzle -X) for both shotguns. The sniper pack (600k tris, off-centre pivot) is not used.
+	const TCHAR* FabPath = nullptr;
+	float FabYaw = 0.f;
+	if (W == EWeapon::LMG || W == EWeapon::MarksmanRifle) { FabPath = TEXT("/Game/Fab/Soviet_Assault_Rifle/AK47NoSubdiv.AK47NoSubdiv"); FabYaw = -90.f; }
+	if (W == EWeapon::Shotgun || W == EWeapon::AutoShotgun) { FabPath = TEXT("/Game/Fab/SHOTGUN_W/T-SHOTGUN.T-SHOTGUN"); FabYaw = 180.f; }
+	UStaticMesh* Fab = FabPath ? Cached<UStaticMesh>(FabPath) : nullptr;
 	GunSk->SetVisibility(Bullpup != nullptr && !bKnife);
 	GunSk->Stop();
 	Gun->SetRelativeRotation(FRotator::ZeroRotator);
 	Gun->EmptyOverrideMaterials();
 	float ForeX = bPistol ? 1.f : Length * 0.5f;
 
-	UStaticMesh* M = (Bullpup || M1911) ? nullptr : DawnRunArt::Mesh(DawnRunArt::GunMeshName(W));
-	bHasModel = M != nullptr || Bullpup || M1911;
+	UStaticMesh* M = (Bullpup || M1911 || Fab) ? nullptr : DawnRunArt::Mesh(DawnRunArt::GunMeshName(W));
+	bHasModel = M != nullptr || Bullpup || M1911 || Fab;
 	float S = 1.f;
 	if (Bullpup)
 	{
@@ -552,6 +660,26 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 		const float TipX = PistolYaw == 0.f ? B.Max.X + 1.f : B.Min.X - 1.f;
 		Flash->SetRelativeLocation(FVector(TipX, 0.f, B.Max.Z - 2.f));
 		Flash->SetRelativeScale3D(FVector(0.16f, 0.1f, 0.1f) / FMath::Max(S, 0.01f));
+	}
+	else if (Fab)
+	{
+		// Turned to face +X, scaled to the gun's length, stock 35% behind the grip, bore ~5 cm above it.
+		const FRotator Rot(0.f, FabYaw, 0.f);
+		const FBox B = Fab->GetBoundingBox().TransformBy(FTransform(Rot));
+		S = Length / FMath::Max(B.GetSize().X, 1.f);
+		Gun->SetStaticMesh(Fab);
+		// The shotgun pack's own material renders white; Tools/make_shotgun_material.py rebuilds it from its textures.
+		if (FabYaw == 180.f)
+		{
+			if (UMaterialInterface* SG = Cached<UMaterialInterface>(TEXT("/Game/Materials/M_Shotgun_Fab.M_Shotgun_Fab"))) { Gun->SetMaterial(0, SG); }
+		}
+		Gun->SetRelativeRotation(Rot);
+		Gun->SetRelativeScale3D(FVector(S));
+		Gun->SetRelativeLocation(FVector(-0.35f * Length - B.Min.X * S, -B.GetCenter().Y * S, 5.f - B.Max.Z * S));
+		// Flash is in the gun's local (unrotated, unscaled) space.
+		Flash->SetRelativeLocation(Rot.UnrotateVector(FVector(B.Max.X + 1.f, B.GetCenter().Y, B.Max.Z - 0.15f * B.GetSize().Z)));
+		Flash->SetRelativeScale3D(FVector(0.16f, 0.1f, 0.1f) / FMath::Max(S, 0.01f));
+		ForeX = Length * 0.3f;
 	}
 	else if (M)
 	{
@@ -592,7 +720,7 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	}
 
 	// Muzzle flash at the tip of the barrel (mesh-local units, then undo the gun's scale for its size).
-	if (!Bullpup && !M1911)
+	if (!Bullpup && !M1911 && !Fab)
 	{
 		const float Tip = M ? M->GetBoundingBox().Max.X : 50.f;
 		Flash->SetRelativeLocation(FVector(Tip + 2.f, 0.f, M ? 6.5f : 0.f));
@@ -611,6 +739,9 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	HandL->SetRelativeLocation(Fore - LeftRot.RotateVector(FVector(0.f, 0.f, -HandLen)));
 	// A gun picked up with the knife drawn stays on the back until the player switches to it.
 	if (bKnife) { Gun->SetVisibility(false); GunSk->SetVisibility(false); Mag->SetVisibility(false); HandL->SetVisibility(false); }
+	ArmFore = Fore;
+	PoseArms(FVector(-5.f, 1.f, -6.f), bKnife ? FVector(-15.f, -30.f, -45.f) : Fore + FVector(-4.f, 1.f, -7.f));
+	if (bArms) { HandR->SetVisibility(false); HandL->SetVisibility(false); }
 }
 
 void UDawnRunGunRig::SetKnife(bool bInKnife)
@@ -625,7 +756,8 @@ void UDawnRunGunRig::SetKnife(bool bInKnife)
 	Gun->SetVisibility(!bKnife);
 	GunSk->SetVisibility(!bKnife && GunSk->GetSkeletalMeshAsset() != nullptr && (Weapon == EWeapon::AssaultRifle || Weapon == EWeapon::SMG));
 	Mag->SetVisibility(!bKnife && Mag->GetStaticMesh() != nullptr && Weapon != EWeapon::Shotgun);
-	HandL->SetVisibility(!bKnife && HandL->GetStaticMesh() != nullptr);
+	HandL->SetVisibility(!bArms && !bKnife && HandL->GetStaticMesh() != nullptr);
+	PoseArms(FVector(-5.f, 1.f, -6.f), bKnife ? FVector(-15.f, -30.f, -45.f) : ArmFore + FVector(-4.f, 1.f, -7.f));
 	Blade->SetVisibility(bKnife);
 	Handle->SetVisibility(bKnife);
 }
