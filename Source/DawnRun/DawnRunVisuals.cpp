@@ -1,4 +1,5 @@
 #include "DawnRunVisuals.h"
+#include "Camera/CameraComponent.h"
 
 #include "DawnRunMarker.h"
 #include "Components/StaticMeshComponent.h"
@@ -845,6 +846,13 @@ void UDawnRunGunRig::TickComponent(float DeltaTime, ELevelTick TickType, FActorC
 	RecoilRotVel += (-RotVec * Stiff - RecoilRotVel * Damp) * Dt;
 	const FVector NewRot = RotVec + RecoilRotVel * Dt;
 	RecoilRot = FRotator(NewRot.X, NewRot.Y, NewRot.Z);
+
+	// --- Camera punch: a fraction of the gun's recoil spring, plus a dip on landing, on top of the aim rotation.
+	if (UCameraComponent* Cam = Cast<UCameraComponent>(GetAttachParent()))
+	{
+		Cam->ClearAdditiveOffset();
+		Cam->AddAdditiveOffset(FTransform(FRotator(RecoilRot.Pitch * 0.06f - LandDip * 1.5f, RecoilRot.Yaw * 0.04f, RecoilRot.Roll * 0.05f)), 0.f);
+	}
 
 	// --- Sprint pose: gun lowered and canted across the body.
 	const bool bReloading = ReloadLength > 0.f;
