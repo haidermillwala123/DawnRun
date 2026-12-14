@@ -617,11 +617,12 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	USkeletalMesh* Bullpup = bBullpup ? Cached<USkeletalMesh>(TEXT("/Game/assault_rifle_bull/mesh/SKEL_assault_rifle_bullpup.SKEL_assault_rifle_bullpup")) : nullptr;
 	UStaticMesh* M1911 = bPistol ? Cached<UStaticMesh>(TEXT("/Game/M1911/Meshes/NonRigged_M1911.NonRigged_M1911")) : nullptr;
 	// Long guns from the Fab packs, own materials: the AK (modelled along Y, muzzle +Y) for the LMG and marksman rifle,
-	// the pump shotgun (along X, muzzle +X) for both shotguns. The sniper pack (600k tris, off-centre pivot) is not used.
+	// the pump shotgun (along X, muzzle +X) for both shotguns, the sniper pack (copy reduced 608k -> 24k tris) for the sniper.
 	const TCHAR* FabPath = nullptr;
 	float FabYaw = 0.f;
 	if (W == EWeapon::LMG || W == EWeapon::MarksmanRifle) { FabPath = TEXT("/Game/Fab/Soviet_Assault_Rifle/AK47NoSubdiv.AK47NoSubdiv"); FabYaw = -90.f; }
 	if (W == EWeapon::Shotgun || W == EWeapon::AutoShotgun) { FabPath = TEXT("/Game/Fab/SHOTGUN_W/T-SHOTGUN.T-SHOTGUN"); FabYaw = 0.f; }
+	if (W == EWeapon::Sniper) { FabPath = TEXT("/Game/Fab/Sniper_Rifle/SM_Sniper_FP.SM_Sniper_FP"); FabYaw = 0.f; }
 	UStaticMesh* Fab = FabPath ? Cached<UStaticMesh>(FabPath) : nullptr;
 	GunSk->SetVisibility(Bullpup != nullptr && !bKnife);
 	GunSk->Stop();
@@ -665,13 +666,20 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	{
 		// Turned to face +X, scaled to the gun's length, stock 35% behind the grip, bore ~5 cm above it.
 		const FRotator Rot(0.f, FabYaw, 0.f);
-		const FBox B = Fab->GetBoundingBox().TransformBy(FTransform(Rot));
+		// The sniper pack also holds a tripod (slots 5-7, beside the rifle): hidden, and the rifle's own box used.
+		const bool bSniper = W == EWeapon::Sniper;
+		const FBox B = (bSniper ? FBox(FVector(-2224.f, -1687.f, 652.f), FVector(488.f, -1460.f, 1292.f)) : Fab->GetBoundingBox()).TransformBy(FTransform(Rot));
 		S = Length / FMath::Max(B.GetSize().X, 1.f);
 		Gun->SetStaticMesh(Fab);
 		// The shotgun pack's own material renders white; Tools/make_shotgun_material.py rebuilds it from its textures.
 		if (W == EWeapon::Shotgun || W == EWeapon::AutoShotgun)
 		{
 			if (UMaterialInterface* SG = Cached<UMaterialInterface>(TEXT("/Game/Materials/M_Shotgun_Fab.M_Shotgun_Fab"))) { Gun->SetMaterial(0, SG); }
+		}
+		if (bSniper)
+		{
+			UMaterialInterface* Hide = Cached<UMaterialInterface>(TEXT("/Game/Materials/M_Invisible.M_Invisible"));
+			for (int32 i = 5; i <= 7; ++i) { Gun->SetMaterial(i, Hide); }
 		}
 		Gun->SetRelativeRotation(Rot);
 		Gun->SetRelativeScale3D(FVector(S));
