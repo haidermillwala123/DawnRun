@@ -129,7 +129,7 @@ bool ADawnRunHUD::DrawCards(ADawnRunGameState* GS, float W, float H)
 		}
 		if (!GS->IsRunOver())
 		{
-			Text(FString::Printf(TEXT("ENTER  SKIP  %d/%d"), GS->SkipVotes, GS->PlayerArray.Num()), W - 44.f - 150.f, H - Bar * 0.5f - 8.f, FLinearColor(1, 1, 1, 0.4f), 0.65f, false);
+			Text(TEXT("ENTER  SKIP"), W - 44.f - 150.f, H - Bar * 0.5f - 8.f, FLinearColor(1, 1, 1, 0.4f), 0.65f, false);
 		}
 		return true;
 	}
@@ -152,8 +152,7 @@ bool ADawnRunHUD::DrawCards(ADawnRunGameState* GS, float W, float H)
 		for (int32 i = 0; i < Lines.Num(); ++i) { Text(Lines[i], CX, H * 0.3f + 90.f + i * 34.f, OffWhite, 1.3f, true); }
 		if (!GS->IsRunOver())
 		{
-			const int32 Players = GS->PlayerArray.Num();
-			Text(FString::Printf(TEXT("ENTER  VOTE TO SKIP  (%d/%d)     THE DAWN CLOCK IS PAUSED"), GS->SkipVotes, Players), CX, H - 70.f, FLinearColor(1, 1, 1, 0.55f), 0.9f, true);
+			Text(TEXT("ENTER  SKIP     THE DAWN CLOCK IS PAUSED"), CX, H - 70.f, FLinearColor(1, 1, 1, 0.55f), 0.9f, true);
 		}
 		return true;
 	}

@@ -37,11 +37,11 @@ bool ADawnRunCharacter::IsSolAuraActive() const
 void ADawnRunCharacter::SetHero(EHero NewHero)
 {
 	Hero = NewHero;
-	// Slot 0: the hero's own gun, full. Slot 1 stays empty until a gun is found.
+	// Start with the hero's weapon and a machine pistol. Found guns can replace either slot.
 	Weapon = GetHeroWeapon(Hero);
-	OtherWeapon = EWeapon::None;
-	StashMag = 0;
-	StashReserve = 0;
+	OtherWeapon = EWeapon::MachinePistol;
+	StashMag = ::GetWeaponInfo(OtherWeapon).MagSize;
+	StashReserve = ::GetWeaponInfo(OtherWeapon).StartReserve;
 	ActiveSlot = 0;
 	bKnifeOut = false;
 	ApplyWeaponStats();
