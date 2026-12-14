@@ -443,7 +443,7 @@ def terrain():
         tries += 1
         z = random.choice(zones)
         r = random.uniform(4.0, 9.0)       # footprint radius at the top of the sphere, m
-        h = random.uniform(0.35, 0.14 * r)  # height, m: h/r <= 0.14 keeps the edge slope under ~27 deg
+        h = 0.5 * random.uniform(0.35, 0.14 * r)  # height, m: h/r <= 0.07 keeps the edge slope under ~13 deg (gentle, blends in)
         foot = r * 0.75                     # where the mound meets the ground
         x, y = random.uniform(z[0] + foot, z[1] - foot), random.uniform(z[2] + foot, z[3] - foot)
         if abs(y) < 26.0 + foot and x > -96.0 + foot:  # hospital, yard and east ground stay flat
