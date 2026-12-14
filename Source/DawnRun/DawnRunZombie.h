@@ -163,4 +163,5 @@ protected:
 	// Stuck check: closest it has got to its target, and when it last got closer.
 	float ClosestDist = TNumericLimits<float>::Max();
 	float LastProgressTime = 0.f;
+	FVector ProgressPos = FVector::ZeroVector;
 };

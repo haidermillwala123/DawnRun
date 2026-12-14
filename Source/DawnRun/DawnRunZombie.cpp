@@ -464,7 +464,11 @@ void ADawnRunZombie::Think()
 	const float Dist = FVector::Dist(Target->GetActorLocation(), GetActorLocation());
 
 	// Stuck behind geometry (or wedged in it) far from everyone: free the slot for a zombie that can play.
-	if (Dist < ClosestDist - 50.f) { ClosestDist = Dist; LastProgressTime = Now; }
+	// Progress is getting closer OR covering ground: a detour round the yard fence first leads away from the target.
+	if (Dist < ClosestDist - 50.f || FVector::DistSquared2D(GetActorLocation(), ProgressPos) > FMath::Square(400.f))
+	{
+		ClosestDist = FMath::Min(ClosestDist, Dist); LastProgressTime = Now; ProgressPos = GetActorLocation();
+	}
 	if (Now - LastProgressTime > StuckSeconds)
 	{
 		const bool bExempt = Type == EZombieType::Boss || bDropsKeycard;
@@ -472,12 +476,13 @@ void ADawnRunZombie::Think()
 		{
 			const UPathFollowingComponent* PF = AI->GetPathFollowingComponent();
 			const bool bPartial = PF && PF->GetPath().IsValid() && PF->GetPath()->IsPartial();
-			UE_LOG(LogTemp, Log, TEXT("DawnRun stuck zombie: target at %s, partial path %d"), *Target->GetActorLocation().ToCompactString(), bPartial);
+			UE_LOG(LogTemp, Log, TEXT("DawnRun stuck zombie at %s: target at %s, partial path %d"), *GetActorLocation().ToCompactString(), *Target->GetActorLocation().ToCompactString(), bPartial);
 			Recycle(TEXT("stuck"));
 			return;
 		}
 		ClosestDist = Dist;
 		LastProgressTime = Now;
+		ProgressPos = GetActorLocation();
 	}
 
 	// Brute charge: a short burst of speed when it gets in range.
