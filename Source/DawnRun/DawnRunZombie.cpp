@@ -468,7 +468,14 @@ void ADawnRunZombie::Think()
 	if (Now - LastProgressTime > StuckSeconds)
 	{
 		const bool bExempt = Type == EZombieType::Boss || bDropsKeycard;
-		if (!bExempt && Dist > StuckMinDistance && !CanReach(Target)) { Recycle(TEXT("stuck")); return; }
+		if (!bExempt && Dist > StuckMinDistance && !CanReach(Target))
+		{
+			const UPathFollowingComponent* PF = AI->GetPathFollowingComponent();
+			const bool bPartial = PF && PF->GetPath().IsValid() && PF->GetPath()->IsPartial();
+			UE_LOG(LogTemp, Log, TEXT("DawnRun stuck zombie: target at %s, partial path %d"), *Target->GetActorLocation().ToCompactString(), bPartial);
+			Recycle(TEXT("stuck"));
+			return;
+		}
 		ClosestDist = Dist;
 		LastProgressTime = Now;
 	}
