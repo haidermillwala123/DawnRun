@@ -2,7 +2,7 @@
 
 ## Play
 
-Download the packaged `DawnRun-macOS-arm64.zip` from the release Assets, not GitHub's automatic Source code ZIP. Unzip it and open `DawnRun.app`. This playtest targets Apple silicon; Intel Macs are not supported by this binary. Unreal Editor and Xcode are not needed to play.
+Download the packaged game from the release Assets, not the automatic Source code ZIP. Follow the release notes if the download is split and open `DawnRun.app`. This playtest targets Apple silicon; Intel Macs are not supported by this binary. Unreal Editor and Xcode are not needed to play.
 
 On the same local network, choose a hero and **Host a Run** from one Mac. On the other, choose **Join by IP** and enter the host Mac's local IP address. Join before starting the run. Internet matchmaking and cross-platform hosting are not verified for this release. The optional AI service is not required for the game’s fallback behavior.
 
