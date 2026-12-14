@@ -77,7 +77,28 @@ namespace
 	constexpr float WalkClipSpeed = 110.f; // cm/s the walk clips cover at play rate 1
 	#undef ZAP
 	#undef INF
-	template <class T> T* LoadOpt(const TCHAR* Path) { return Path ? LoadObject<T>(nullptr, Path, nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr; }
+	// Held strongly: unreferenced clips were garbage-collected between waves and reloaded synchronously mid-fight (hitches).
+	template <class T> T* LoadOpt(const TCHAR* Path)
+	{
+		if (!Path) { return nullptr; }
+		static TMap<FString, TStrongObjectPtr<UObject>> Cache;
+		if (TStrongObjectPtr<UObject>* Found = Cache.Find(Path)) { return Cast<T>(Found->Get()); }
+		T* Obj = LoadObject<T>(nullptr, Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		Cache.Add(Path, TStrongObjectPtr<UObject>(Obj));
+		return Obj;
+	}
+	// Load every zombie asset once, up front, instead of the first time a random pick lands on it.
+	void WarmZombieAssets()
+	{
+		static bool bWarm = false;
+		if (bWarm) { return; }
+		bWarm = true;
+		for (const TCHAR* P : { ZombieBody, ZombieShirt, ZombieTrousers }) { LoadOpt<USkeletalMesh>(P); }
+		for (const TArray<const TCHAR*>* Set : { &AnimIdle, &AnimWalk, &AnimRun, &AnimAttack, &AnimScream })
+		{
+			for (const TCHAR* P : *Set) { LoadOpt<UAnimSequenceBase>(P); }
+		}
+	}
 	UAnimSequenceBase* PickAnim(const TArray<const TCHAR*>& Paths)
 	{
 		UAnimSequenceBase* Anim = Paths.Num() ? LoadOpt<UAnimSequenceBase>(Paths[FMath::RandHelper(Paths.Num())]) : nullptr;
@@ -150,6 +171,14 @@ ADawnRunZombie::ADawnRunZombie()
 	GetMesh()->SetCanEverAffectNavigation(false);
 	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
 	GetMesh()->bEnableUpdateRateOptimizations = true;
+	// URO by mesh LOD (4 LODs from Tools/build_lods.py): LOD n evaluates the pose every n+1 frames, interpolated
+	// between, so a far horde stops costing full anim ticks. Clothes follow the leader pose, so they skip too.
+	GetMesh()->OnAnimUpdateRateParamsCreated.BindLambda([](FAnimUpdateRateParameters* P)
+	{
+		P->bShouldUseLodMap = true;
+		P->bInterpolateSkippedFrames = true;
+		P->LODToFrameSkipMap = { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 3, 3 } };
+	});
 }
 
 void ADawnRunZombie::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -163,6 +192,7 @@ void ADawnRunZombie::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 void ADawnRunZombie::BeginPlay()
 {
 	Super::BeginPlay();
+	WarmZombieAssets();
 	ApplyLook();
 	if (GetNetMode() != NM_DedicatedServer)
 	{
