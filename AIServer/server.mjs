@@ -25,9 +25,14 @@ function loadEnv(file) {
 }
 loadEnv(path.join(here, '..', '.env'));
 
-const KEY = process.env.GEMINI_API_KEY || '';
+const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
+const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
+const PROVIDER = OPENROUTER_KEY ? 'openrouter' : 'gemini';
+const KEY = OPENROUTER_KEY || GEMINI_KEY;
 const SECRET = process.env.DAWNRUN_AI_SECRET || '';
-const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const MODEL = PROVIDER === 'openrouter'
+  ? (process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash')
+  : (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite');
 const HOST = process.env.DAWNRUN_AI_HOST || '127.0.0.1';
 const PORT = Number(process.env.DAWNRUN_AI_PORT || 8787);
 const MOCK = process.env.DAWNRUN_AI_MOCK === '1';
@@ -36,7 +41,7 @@ const MAX_BODY = 8 * 1024;
 const RATE = { windowMs: 5 * 60 * 1000, max: 120 };   // a run makes about 40-60 calls
 
 if (!SECRET) { console.error('DAWNRUN_AI_SECRET is not set in DawnRun/.env. Refusing to start.'); process.exit(1); }
-if (!KEY && !MOCK) console.warn('GEMINI_API_KEY is not set: every call will fail and the game will use its rules.');
+if (!KEY && !MOCK) console.warn('No AI provider key is set: the game will use its rules.');
 
 // ---------- Allowed values ----------
 const HEROES = ['CINDER', 'SOL', 'ANVIL', 'KITE'];
@@ -163,7 +168,7 @@ async function askGemini(ep, body) {
     const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
       method: 'POST',
       signal: ctl.signal,
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEY },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
       body: JSON.stringify({
         model: MODEL,
         system_instruction: VALE,
@@ -177,6 +182,33 @@ async function askGemini(ep, body) {
     const data = await res.json();
     const out = (data.steps || []).filter((s) => s.type === 'model_output').flatMap((s) => s.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
     return ep.check(JSON.parse(out));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function askOpenRouter(ep, body) {
+  const prompt = ep.prompt(body);
+  if (BANNED.test(prompt)) throw new Error('blocked prompt');
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), GEMINI_TIMEOUT_MS);
+  try {
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      signal: ctl.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OPENROUTER_KEY}` },
+      body: JSON.stringify({
+        model: MODEL,
+        messages: [{ role: 'system', content: VALE }, { role: 'user', content: prompt }],
+        response_format: { type: 'json_schema', json_schema: { name: 'dawnrun_response', strict: true, schema: ep.schema } },
+        max_tokens: 300,
+      }),
+    });
+    if (!res.ok) throw new Error(`openrouter ${res.status}`);
+    const data = await res.json();
+    const content = data.choices?.[0]?.message?.content;
+    if (typeof content !== 'string') throw new Error('missing response');
+    return ep.check(JSON.parse(content));
   } finally {
     clearTimeout(timer);
   }
@@ -216,7 +248,8 @@ const server = http.createServer((req, res) => {
     const started = Date.now();
     try {
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-      const out = MOCK ? ep.check(ep.mock(body)) : await askGemini(ep, body);
+      const out = MOCK ? ep.check(ep.mock(body))
+        : PROVIDER === 'openrouter' ? await askOpenRouter(ep, body) : await askGemini(ep, body);
       // Log the endpoint and timing only: never player text or answers.
       console.log(`${name} ok ${Date.now() - started}ms`);
       send(res, 200, out);

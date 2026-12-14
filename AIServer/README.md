@@ -5,12 +5,14 @@ Small Node server (no packages) that sits between the host's game and Gemini. On
 ## Setup (host only)
 
 1. Copy `DawnRun/.env.example` to `DawnRun/.env` (git-ignored) and fill in:
-   - `GEMINI_API_KEY`: your Gemini key. Never commit it or paste it in chat.
+   - `OPENROUTER_API_KEY`: your OpenRouter key, or `GEMINI_API_KEY` for direct Gemini access. Never commit it or paste it in chat. OpenRouter takes priority if both are set.
    - `DAWNRUN_AI_SECRET`: any long random string. The game reads the same file to sign its calls.
 2. Start the server: `node AIServer/server.mjs`
 3. Host a run. The editor or game log shows `AI server http://127.0.0.1:8787 (on)`.
 
 Test without a key: `DAWNRUN_AI_MOCK=1 node AIServer/server.mjs` gives canned answers.
+
+OpenRouter defaults to `google/gemini-2.5-flash`; set `OPENROUTER_MODEL` in `.env` to choose another compatible model. This integration generates text. The current game shows subtitles and plays radio static; voice generation is a separate feature.
 
 Turn the AI off in the game with `-NoAI`, or point it elsewhere with `-AIServer=http://host:port`.
 
