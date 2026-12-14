@@ -21,7 +21,10 @@
 DEFINE_LOG_CATEGORY_STATIC(LogDawnRun, Log, All);
 
 // Dev only: walks the squad through every mission so the win path can be tested without input.
-static TAutoConsoleVariable<int32> CVarDevAutoRun(TEXT("dawnrun.DevAutoRun"), 0, TEXT("1 = teleport players through each mission, 2 = auto-shoot (testing)."));
+static TAutoConsoleVariable<int32> CVarDevAutoRun(TEXT("dawnrun.DevAutoRun"), 0, TEXT("1 = teleport players through each mission, 2 = auto-shoot, 3 = no autoplay, only DevWeapon/DevView (testing)."));
+// Dev runs only (any DevAutoRun mode): repeatable screenshots without input.
+static TAutoConsoleVariable<int32> CVarDevWeapon(TEXT("dawnrun.DevWeapon"), -1, TEXT("EWeapon index handed to player 1 at run start (-1 = off)"));
+static TAutoConsoleVariable<FString> CVarDevView(TEXT("dawnrun.DevView"), TEXT(""), TEXT("\"x y z pitch yaw\": player 1 is moved there at run start"));
 
 namespace
 {
@@ -574,6 +577,21 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 	TickMission(DeltaSeconds, Players);
 	if (GS->IsRunOver()) { return; }
 	TickDirector(DeltaSeconds);
+
+	// Dev runs: hand player 1 a chosen gun and/or move them to a fixed view, once.
+	if (CVarDevAutoRun.GetValueOnGameThread() != 0 && !bDevSetupDone && RunTime > 1.f && Players.Num() > 0)
+	{
+		bDevSetupDone = true;
+		const int32 W = CVarDevWeapon.GetValueOnGameThread();
+		if (W >= 0 && W < int32(EWeapon::None)) { Players[0]->GiveWeapon(EWeapon(W), -1, -1); }
+		TArray<FString> V;
+		CVarDevView.GetValueOnGameThread().ParseIntoArrayWS(V);
+		if (V.Num() == 5)
+		{
+			Players[0]->SetActorLocation(FVector(FCString::Atof(*V[0]), FCString::Atof(*V[1]), FCString::Atof(*V[2])), false, nullptr, ETeleportType::TeleportPhysics);
+			if (AController* C = Players[0]->GetController()) { C->SetControlRotation(FRotator(FCString::Atof(*V[3]), FCString::Atof(*V[4]), 0.f)); }
+		}
+	}
 
 	// Dev runs exercise the Grabber once, early, so they cover pin and release.
 	if (CVarDevAutoRun.GetValueOnGameThread() != 0 && !bDevGrabberSpawned && RunTime > 20.f)

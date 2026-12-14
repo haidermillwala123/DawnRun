@@ -155,6 +155,7 @@ private:
 	int32 LogFrames = 0;
 	bool bDevGrabberSpawned = false;
 	bool bDevUltFired = false;
+	bool bDevSetupDone = false;
 	bool bIntroPlayed = false;
 	bool bLiftBurstDone = false;
 	bool bRunStarted = false;

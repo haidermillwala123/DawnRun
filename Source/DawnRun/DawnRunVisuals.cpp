@@ -617,11 +617,11 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 	USkeletalMesh* Bullpup = bBullpup ? Cached<USkeletalMesh>(TEXT("/Game/assault_rifle_bull/mesh/SKEL_assault_rifle_bullpup.SKEL_assault_rifle_bullpup")) : nullptr;
 	UStaticMesh* M1911 = bPistol ? Cached<UStaticMesh>(TEXT("/Game/M1911/Meshes/NonRigged_M1911.NonRigged_M1911")) : nullptr;
 	// Long guns from the Fab packs, own materials: the AK (modelled along Y, muzzle +Y) for the LMG and marksman rifle,
-	// the pump shotgun (along X, muzzle -X) for both shotguns. The sniper pack (600k tris, off-centre pivot) is not used.
+	// the pump shotgun (along X, muzzle +X) for both shotguns. The sniper pack (600k tris, off-centre pivot) is not used.
 	const TCHAR* FabPath = nullptr;
 	float FabYaw = 0.f;
 	if (W == EWeapon::LMG || W == EWeapon::MarksmanRifle) { FabPath = TEXT("/Game/Fab/Soviet_Assault_Rifle/AK47NoSubdiv.AK47NoSubdiv"); FabYaw = -90.f; }
-	if (W == EWeapon::Shotgun || W == EWeapon::AutoShotgun) { FabPath = TEXT("/Game/Fab/SHOTGUN_W/T-SHOTGUN.T-SHOTGUN"); FabYaw = 180.f; }
+	if (W == EWeapon::Shotgun || W == EWeapon::AutoShotgun) { FabPath = TEXT("/Game/Fab/SHOTGUN_W/T-SHOTGUN.T-SHOTGUN"); FabYaw = 0.f; }
 	UStaticMesh* Fab = FabPath ? Cached<UStaticMesh>(FabPath) : nullptr;
 	GunSk->SetVisibility(Bullpup != nullptr && !bKnife);
 	GunSk->Stop();
@@ -669,7 +669,7 @@ void UDawnRunGunRig::SetWeapon(EWeapon W, const FLinearColor& HeroColor)
 		S = Length / FMath::Max(B.GetSize().X, 1.f);
 		Gun->SetStaticMesh(Fab);
 		// The shotgun pack's own material renders white; Tools/make_shotgun_material.py rebuilds it from its textures.
-		if (FabYaw == 180.f)
+		if (W == EWeapon::Shotgun || W == EWeapon::AutoShotgun)
 		{
 			if (UMaterialInterface* SG = Cached<UMaterialInterface>(TEXT("/Game/Materials/M_Shotgun_Fab.M_Shotgun_Fab"))) { Gun->SetMaterial(0, SG); }
 		}
