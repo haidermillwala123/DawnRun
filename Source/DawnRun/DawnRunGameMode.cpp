@@ -539,14 +539,14 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 		PlayCutscene(TEXT("CS01"), 7.f);
 	}
 
-	// Cutscenes pause the clock and freeze the horde; a majority vote or the timer ends them.
+	// Cutscenes pause the clock and freeze the horde; any player can skip them.
 	if (IsCutscenePlaying())
 	{
-		const bool bSkip = SkipVoters.Num() * 2 > Players.Num() || DevMode();
+		const bool bSkip = !SkipVoters.IsEmpty() || DevMode();
 		if (bSkip || GS->GetServerWorldTimeSeconds() >= GS->CutsceneEnd)
 		{
 			// CS02 follows CS01.
-			const bool bChain = GS->CutsceneId == FName(TEXT("CS01"));
+			const bool bChain = !bSkip && GS->CutsceneId == FName(TEXT("CS01"));
 			GS->CutsceneId = NAME_None;
 			SkipVoters.Reset();
 			GS->SkipVotes = 0;
@@ -655,7 +655,7 @@ void ADawnRunGameMode::TickDev(float DeltaSeconds, const TArray<ADawnRunCharacte
 		break;
 	case ERunPhase::Roof:
 		// Exercise the cure drop once: down the carrier, then everyone runs to the cooler.
-		if (!bDevDropped)
+		if (!bDevDropped && Players.Num() > 1)
 		{
 			if (ADawnRunCharacter* C = CureCarrier())
 			{
@@ -787,12 +787,14 @@ void ADawnRunGameMode::RestartRun()
 
 void ADawnRunGameMode::OnPlayerDownedChanged(ADawnRunCharacter* Character)
 {
+	ADawnRunGameState* GS = RunState();
+	if (!GS || GS->IsRunOver()) { return; }
+
 	TArray<ADawnRunCharacter*> Players;
 	GetPlayers(Players);
 	int32 Out = 0;
 	for (ADawnRunCharacter* P : Players) { Out += P->IsOut() ? 1 : 0; }
 
-	ADawnRunGameState* GS = RunState();
 	if (Character && Character->IsDowned() && !Character->IsDead())
 	{
 		++Downs;
