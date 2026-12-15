@@ -41,6 +41,7 @@ export class Game {
     this.over = false;
     this.trauma = 0;
     this.hitStopT = 0;
+    this.slowT = 0; this.slowDur = 0; this.slowScale = 1; this.slowCool = 0; this.winT = 0;
     this.stats = { kills: 0, heads: 0, shots: 0, start: 0 };
     this.pickups = [];
     this.pickupT = 0;
@@ -59,6 +60,11 @@ export class Game {
     this.horde.on('death', (z, head) => {
       this.stats.kills++;
       if (head) this.stats.heads++;
+      // Slow motion, kept rare: the boss always, then a headshot kill or the last one standing, at most every 25 s.
+      if (z.type !== 'boss' && !this.over) {
+        if (this.horde.count() === 0 && this.stats.kills > 3) this.slowMo(0.9, 0.3);
+        else if (head && (z.type !== 'walker' || Math.random() < 0.35)) this.slowMo(0.55, 0.35);
+      }
       this.audio.play('zdie', { pos: z.pos, type: z.type });
       this.fx.pool(z.pos.x, z.pos.y, z.pos.z, 1 + z.scale * 0.5);
       if (z === this.dorsey) {
@@ -190,10 +196,20 @@ export class Game {
     this.hud.flash('SUBJECT SEVEN IS DOWN', 3);
     this.shake(0.8);
     this.hitStop(0.15);
+    this.slowMo(2.4, 0.18, true);
     setTimeout(() => { if (!this.over) this.startMission('ESCAPE'); }, 2500);
   }
 
   win() {
+    if (this.over || this.winT > 0) return;
+    // A slow beat as the bird lifts off, then the win screen.
+    this.winT = 1.8;
+    this.slowMo(1.8, 0.25, true);
+    this.hud.flash('WHEELS UP', 1.8);
+    this.shake(0.3);
+  }
+
+  finishWin() {
     if (this.over) return;
     this.over = true;
     this.audio.play('objective');
@@ -377,7 +393,7 @@ export class Game {
     }
     if (killed) this.hud.hitmarker('kill');
     this.fx.decal(p.x, p.y, p.z, radius * 0.6);
-    if (killed >= 3) this.hitStop(0.06);
+    if (killed >= 3) { this.hitStop(0.06); this.slowMo(0.8, 0.3); }
   }
 
   shake(a) { this.trauma = Math.min(1, this.trauma + a); }
@@ -387,6 +403,24 @@ export class Game {
     return { x: 0.035 * t * n(1), y: 0.035 * t * n(7), z: 0.04 * t * n(13) };
   }
   hitStop(d) { this.hitStopT = Math.max(this.hitStopT, d); }
+  slowMo(dur, scale, force = false) {
+    if (!force && (this.slowCool > 0 || this.slowT > 0)) return;
+    this.slowT = this.slowDur = dur;
+    this.slowScale = scale;
+    this.slowCool = force ? 8 : 25;
+    this.audio.slow?.(true);
+  }
+  timeScale(rawDt) {
+    this.slowCool = Math.max(0, this.slowCool - rawDt);
+    if (this.slowT <= 0) return 1;
+    this.slowT -= rawDt;
+    if (this.slowT <= 0) { this.audio.slow?.(false); return 1; }
+    // Drop in fast, hold, then ease back to full speed over the last 40%.
+    const k = this.slowT / this.slowDur;
+    if (k > 0.4) return this.slowScale;
+    const e = k / 0.4;
+    return 1 - (1 - this.slowScale) * e * e;
+  }
   noise() {}
 
   makeHeli() {
@@ -408,7 +442,11 @@ export class Game {
   update(rawDt) {
     if (this.paused || this.over) { if (this.over) this.player.updateCamera(rawDt, 0); return; }
     let dt = Math.min(rawDt, 0.05);
+    const ts = this.timeScale(rawDt);
+    this.slowNow = ts;
+    dt *= ts;
     if (this.hitStopT > 0) { this.hitStopT -= rawDt; dt *= 0.08; }
+    if (this.winT > 0) { this.winT -= rawDt; if (this.winT <= 0) { this.finishWin(); return; } }
     this.time += dt;
     this.missionT += dt;
     this.clock -= dt;

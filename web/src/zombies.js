@@ -3,6 +3,31 @@ import * as THREE from 'three';
 import { V } from './level.js';
 import { ZOMBIES } from './data.js';
 import { radialTexture } from './textures.js';
+import { modelParts } from './assets.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+// Body parts from the Unreal project (SM_Body_*), with the slot colours baked in per zombie type,
+// so each limb is one draw call: slot 0 skin, slot 1 clothes, slot 2 dark detail (eyes, belt, boots).
+const PART_MODEL = { torso: 'SM_Body_Torso', head: 'SM_Body_Head', upper: 'SM_Body_UpperArm', lower: 'SM_Body_Forearm', thigh: 'SM_Body_Thigh', shin: 'SM_Body_Shin' };
+const partCache = new Map();
+function partGeo(type, key) {
+  const id = type + ':' + key;
+  if (partCache.has(id)) return partCache.get(id);
+  const parts = modelParts(PART_MODEL[key]);
+  let geo = null;
+  if (parts) {
+    const S = ZOMBIES[type];
+    const cols = [new THREE.Color(S.skin), new THREE.Color(S.color), new THREE.Color(0x1c1613)];
+    geo = mergeGeometries(parts.map((p) => {
+      const c = cols[p.index] || cols[1], n = p.geometry.attributes.position.count, a = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
+      p.geometry.setAttribute('color', new THREE.BufferAttribute(a, 3));
+      return p.geometry;
+    }));
+  }
+  partCache.set(id, geo);
+  return geo;
+}
 
 const box = (w, h, d, y = 0) => { const g = new THREE.BoxGeometry(w, h, d); g.translate(0, y, 0); return g; };
 const G = {
@@ -54,31 +79,40 @@ export class Zombie {
 
   build() {
     const S = this.stats;
-    this.skin = new THREE.MeshStandardMaterial({ color: S.skin, roughness: 0.55, metalness: 0 });
+    const useModel = !!partGeo(this.type, 'torso');
+    this.skin = useModel ? new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.75, metalness: 0 })
+      : new THREE.MeshStandardMaterial({ color: S.skin, roughness: 0.55, metalness: 0 });
     this.cloth = new THREE.MeshStandardMaterial({ color: S.color, roughness: 0.9, metalness: 0 });
+    // A limb: the Unreal mesh when loaded, else the box.
+    const limb = (key, mat) => { const g = partGeo(this.type, key); return g ? new THREE.Mesh(g, this.skin) : new THREE.Mesh(G[key], mat); };
     const root = new THREE.Group();
     const body = new THREE.Group(); // pivots at the hips
     body.position.y = 0.92;
     root.add(body);
     const hips = new THREE.Mesh(G.hips, this.cloth); body.add(hips);
     const torso = new THREE.Group(); torso.position.y = 0.15; body.add(torso);
-    torso.add(new THREE.Mesh(G.torso, this.cloth));
+    torso.add(limb('torso', this.cloth));
     const neck = new THREE.Group(); neck.position.y = 0.64; torso.add(neck);
-    const head = new THREE.Mesh(G.head, this.skin); neck.add(head);
+    const head = limb('head', this.skin); neck.add(head);
     const jaw = new THREE.Mesh(G.jaw, this.skin); jaw.position.set(0, 0.02, 0.03); head.add(jaw);
-    for (const sx of [-0.06, 0.06]) { const e = new THREE.Mesh(G.eye, eyeMat); e.position.set(sx, 0.18, 0.14); head.add(e); }
+    if (useModel) jaw.visible = false;
+    for (const sx of [-0.06, 0.06]) {
+      const e = new THREE.Mesh(G.eye, eyeMat);
+      if (useModel) { e.position.set(sx * 0.65, 0.145, 0.1); e.scale.setScalar(0.7); } else e.position.set(sx, 0.18, 0.14);
+      head.add(e);
+    }
     const arm = (side) => {
       const sh = new THREE.Group(); sh.position.set(side * 0.31, 0.56, 0); torso.add(sh);
-      sh.add(new THREE.Mesh(G.upper, this.skin));
+      sh.add(limb('upper', this.skin));
       const el = new THREE.Group(); el.position.y = -0.36; sh.add(el);
-      el.add(new THREE.Mesh(G.lower, this.skin));
+      el.add(limb('lower', this.skin));
       return { sh, el };
     };
     const leg = (side) => {
       const hp = new THREE.Group(); hp.position.set(side * 0.12, 0, 0); body.add(hp);
-      hp.add(new THREE.Mesh(G.thigh, this.cloth));
+      hp.add(limb('thigh', this.cloth));
       const kn = new THREE.Group(); kn.position.y = -0.44; hp.add(kn);
-      kn.add(new THREE.Mesh(G.shin, this.cloth));
+      kn.add(limb('shin', this.cloth));
       return { hp, kn };
     };
     this.rig = { root, body, torso, neck, head, jaw, aL: arm(-1), aR: arm(1), lL: leg(-1), lR: leg(1) };
@@ -189,7 +223,7 @@ export class Zombie {
       const hp = new THREE.Vector3();
       this.rig.head.getWorldPosition(hp);
       this.rig.head.visible = false;
-      const m = new THREE.Mesh(G.head, this.skin);
+      const m = new THREE.Mesh(this.rig.head.geometry, this.skin);
       m.scale.setScalar(this.scale);
       m.position.copy(hp);
       this.horde.scene.add(m);

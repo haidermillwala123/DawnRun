@@ -52,3 +52,37 @@ export function pbr(name) {
 
 // Sound files by name without extension, e.g. { S_Fire_Rifle: url }.
 export const soundUrls = Object.fromEntries(Object.entries(SND).map(([k, v]) => [k.split('/').pop().replace(/\.\w+$/, ''), v]));
+
+// The Unreal project's own meshes (Tools/Meshes/*.fbx, packed by scripts/fbx2bin.mjs).
+// They are Z-up with the front facing -Y; these matrices turn them into this game's axes.
+import modelIndex from './assets/models.json';
+import modelBinUrl from './assets/models.bin?url';
+const models = {};
+// World props and zombie parts: Z-up to Y-up, front (-Y) to +Z. Same mapping as level.V().
+export const AXIS_WORLD = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+// First-person guns: barrel (-Y) to -Z, top (+Z) to +Y.
+export const AXIS_GUN = new THREE.Matrix4().set(-1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1);
+
+export async function loadModels() {
+  try {
+    const buf = await (await fetch(modelBinUrl)).arrayBuffer();
+    for (const [name, slots] of Object.entries(modelIndex)) {
+      models[name] = slots.map((s) => {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buf, s.pos, s.count * 3), 3));
+        g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(buf, s.nrm, s.count * 3), 3));
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(buf, s.uv, s.count * 2), 2));
+        g.setIndex(new THREE.BufferAttribute(s.wide ? new Uint32Array(buf, s.idx, s.idxCount) : new Uint16Array(buf, s.idx, s.idxCount), 1));
+        return { slot: s.slot, geometry: g };
+      });
+    }
+  } catch (e) { console.warn('models not loaded', e); }
+}
+
+// A model's geometries, one per material slot in slot order (slot 0, 1, 2...), transformed by `matrix`
+// (copies, so callers may bake them further). Returns null when the model isn't loaded.
+export function modelParts(name, matrix = AXIS_WORLD) {
+  const m = models[name];
+  if (!m) return null;
+  return m.map(({ slot, geometry }) => ({ slot, index: +slot.split('_').pop(), geometry: geometry.clone().applyMatrix4(matrix) }));
+}

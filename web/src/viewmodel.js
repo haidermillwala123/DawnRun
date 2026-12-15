@@ -1,7 +1,7 @@
 // First-person gun models drawn in their own pass so they never clip into walls.
 // Bob, sway and inertia give the weapon some weight; recoil kicks it back and up.
 import * as THREE from 'three';
-import { envMap } from './assets.js';
+import { envMap, modelParts, AXIS_GUN } from './assets.js';
 import { WEAPONS } from './data.js';
 import { radialTexture } from './textures.js';
 
@@ -28,11 +28,48 @@ function barrel(parent, mat, r, len, x, y, z) {
   return m;
 }
 
+// The Unreal project's gun meshes (SM_Gun_*), by weapon slot, and their separate magazines.
+const GUN_MODEL = ['SM_Gun_Rifle', 'SM_Gun_SMG', 'SM_Gun_Shotgun', 'SM_Gun_Marksman', 'SM_Gun_LMG', 'SM_Gun_Magnum', 'SM_Gun_AutoShotgun', 'SM_Gun_Sniper', 'SM_Gun_Pistol'];
+const MAG_MODEL = ['SM_Mag_Rifle', 'SM_Mag_SMG', null, null, 'SM_Mag_LMG', null, 'SM_Mag_AutoShotgun', null, 'SM_Mag_SMG'];
+const gunMetal = new THREE.MeshStandardMaterial({ color: 0x2a2e33, roughness: 0.42, metalness: 0.9 });
+const polymer = new THREE.MeshStandardMaterial({ color: 0x2b2b28, roughness: 0.75, metalness: 0.05 });
+const magMat = new THREE.MeshStandardMaterial({ color: 0x1b1d20, roughness: 0.5, metalness: 0.7 });
+
+function modelGun(i, accent) {
+  const parts = modelParts(GUN_MODEL[i], AXIS_GUN);
+  if (!parts) return null;
+  const g = new THREE.Group();
+  const slotMat = [gunMetal, polymer, wood, accent];
+  const box = new THREE.Box3();
+  for (const p of parts) { g.add(new THREE.Mesh(p.geometry, slotMat[p.index] || gunMetal)); p.geometry.computeBoundingBox(); box.union(p.geometry.boundingBox); }
+  // Muzzle: the front face of the barrel, at the height of the geometry near the front.
+  let ySum = 0, n = 0;
+  for (const p of parts) { const a = p.geometry.attributes.position; for (let k = 0; k < a.count; k++) if (a.getZ(k) < box.min.z + 0.03) { ySum += a.getY(k); n++; } }
+  const muzzle = new THREE.Vector3(0, n ? ySum / n : 0.05, box.min.z - 0.01);
+  let magMesh = null;
+  const mp = MAG_MODEL[i] && modelParts(MAG_MODEL[i], AXIS_GUN);
+  if (mp) {
+    magMesh = new THREE.Group();
+    for (const p of mp) magMesh.add(new THREE.Mesh(p.geometry, p.index === 0 ? magMat : polymer));
+    // Magazine well, as in DawnRunVisuals.cpp (MagHome), in this gun's axes.
+    if (i === 4) magMesh.position.set(0, 0, -0.08); else magMesh.position.set(0, 0.03, -0.11);
+    g.add(magMesh);
+  }
+  part(g, glove, 0.07, 0.07, 0.09, 0.0, -0.06, 0.0);
+  const support = part(g, glove, 0.075, 0.06, 0.1, -0.01, -0.02, muzzle.z * 0.5);
+  part(g, skin, 0.06, 0.06, 0.3, 0.04, -0.1, 0.18).rotation.y = -0.2;
+  part(g, skin, 0.06, 0.06, 0.32, -0.06, -0.06, muzzle.z * 0.5 + 0.2).rotation.y = 0.5;
+  g.userData = { muzzle, mag: magMesh, magHome: magMesh ? magMesh.position.clone() : null, support };
+  return g;
+}
+
 // Gun points down -z; the origin is roughly the grip.
 function buildGun(i) {
   const W = WEAPONS[i];
-  const g = new THREE.Group();
   const accent = new THREE.MeshStandardMaterial({ color: W.color, emissive: W.color, emissiveIntensity: 0.35, roughness: 0.4, metalness: 0.3 });
+  const fromModel = modelGun(i, accent);
+  if (fromModel) return fromModel;
+  const g = new THREE.Group();
   let muzzle = -0.6, magMesh;
   switch (i) {
     case 0: case 4: { // assault rifle / LMG

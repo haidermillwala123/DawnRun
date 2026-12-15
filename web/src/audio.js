@@ -32,7 +32,10 @@ export class Audio {
     this.master.gain.value = 0.7;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -14; comp.ratio.value = 4; comp.attack.value = 0.003; comp.release.value = 0.2;
-    this.master.connect(comp).connect(ctx.destination);
+    // Low-pass that closes in during slow motion, so big moments sound muffled and heavy.
+    this.slowLP = ctx.createBiquadFilter();
+    this.slowLP.type = 'lowpass'; this.slowLP.frequency.value = 20000; this.slowLP.Q.value = 0.5;
+    this.master.connect(this.slowLP).connect(comp).connect(ctx.destination);
     // Small reverb from a generated impulse
     this.verb = ctx.createConvolver();
     const len = ctx.sampleRate * 1.6, ir = ctx.createBuffer(2, len, ctx.sampleRate);
@@ -260,6 +263,14 @@ export class Audio {
     const h = ctx.createOscillator(); h.type = 'sawtooth'; h.frequency.value = 50;
     const hf = ctx.createBiquadFilter(); hf.type = 'lowpass'; hf.frequency.value = 180;
     h.connect(hf).connect(this.hum).connect(this.master); h.start();
+  }
+
+  slow(on) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.slowLP.frequency.cancelScheduledValues(t);
+    this.slowLP.frequency.setTargetAtTime(on ? 900 : 20000, t, on ? 0.04 : 0.25);
+    if (on) this.tone(this.master, t, 'sine', 70, 38, 0.9, 0.35, 0.01);
   }
 
   setIndoorHum(on) { if (this.hum) this.hum.gain.setTargetAtTime(on ? 0.025 : 0, this.ctx.currentTime, 0.5); }

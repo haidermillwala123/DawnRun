@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { texture, radialTexture, windowsTexture } from './textures.js';
-import { pbr } from './assets.js';
+import { pbr, modelParts } from './assets.js';
 
 export const V = (x, y, z = 0) => new THREE.Vector3(x, z, -y);
 export const STEP = 0.45;
@@ -32,6 +32,10 @@ const MATS = {
   red: { color: 0xff2a1a, emissive: true, glow: 4 }, warm: { color: 0xffd9a0, emissive: true, glow: 3 }, cool: { color: 0xcfe3ff, emissive: true, glow: 3 },
   sodium: { color: 0xffa04a, emissive: true, glow: 3 }, blocker: { color: 0x5a1e1a, pbr: 'iron', tile: 2.5, tint: [0.75, 0.45, 0.4], metalness: 0.4 }, gurney: { color: 0x8e979c, rough: 0.4, metal: 0.7 },
 };
+
+// Material slots for the Unreal prop meshes, as DawnRunVisuals.cpp assigns them (MI_Metal, MI_Sheet, ...).
+const BED = ['gurney', 'sheet', 'sheet'], CABINET = ['cabinet', 'gurney', 'hood'], WHEELCHAIR = ['hood', 'sheet', 'gurney'];
+const IV = ['hood', 'gurney', 'sheet'], DRUM = ['container2', 'pole', 'hood'], CRATE = ['wood', 'wood', 'pole'];
 
 // UVs in world units so one texture tiles the same on every box.
 function scaleUV(g, w, h, d, tile) {
@@ -140,6 +144,24 @@ export class Level {
       const px = cx + dir[0] * t, py = cy + dir[1] * t;
       this.solids.push({ x0: px - half, x1: px + half, y0: py - half, y1: py + half, z0: cz - sz / 2, z1: cz + sz / 2, shoot, tag });
     }
+  }
+
+  // One of the Unreal project's prop meshes (SM_Prop_*), standing on z with its slots in `mats`.
+  // Returns false when the models aren't loaded, so callers can fall back to boxes.
+  model(name, x, y, z, mats, { yaw = 0, scale = 1 } = {}) {
+    const parts = modelParts(name);
+    if (!parts) return false;
+    const sc = Array.isArray(scale) ? scale : [scale, scale, scale];
+    for (const p of parts) {
+      const g = p.geometry;
+      g.scale(sc[0], sc[2], sc[1]);
+      if (yaw) g.rotateY(yaw * D2R);
+      g.translate(x, z, -y);
+      const mat = mats[p.index] || mats[0];
+      if (!this.parts.has(mat)) this.parts.set(mat, []);
+      this.parts.get(mat).push(g);
+    }
+    return true;
   }
 
   cyl(mat, x, y, z0, h, rad, { solid = false, seg = 8 } = {}) {
@@ -302,11 +324,18 @@ export class Level {
     // Ward: beds
     for (const sgn of [1, -1]) {
       for (const x of [-37, -33, -27, -23]) for (const y of [8.5, 15.5]) {
-        this.box('bed', x, sgn * y, 0.3, 1.0, 2.0, 0.6);
-        this.box('sheet', x, sgn * y + 0.2, 0.65, 0.95, 1.5, 0.1, { solid: false });
-        this.box('bed', x, sgn * (y + 1.0), 0.6, 1.0, 0.08, 1.2, { solid: false });
+        if (this.model('SM_Prop_Bed', x, sgn * y, 0, BED, { yaw: sgn > 0 ? 0 : 180 })) {
+          this.box('bed', x, sgn * y, 0.3, 1.0, 2.0, 0.6, { visible: false });
+          if (x === -33 || x === -23) { this.model('SM_Prop_IVStand', x + 0.75, sgn * (y + 0.7), 0, IV, { yaw: x * 7 }); this.solid(x + 0.75, sgn * (y + 0.7), 0.9, 0.3, 0.3, 1.8); }
+        } else {
+          this.box('bed', x, sgn * y, 0.3, 1.0, 2.0, 0.6);
+          this.box('sheet', x, sgn * y + 0.2, 0.65, 0.95, 1.5, 0.1, { solid: false });
+          this.box('bed', x, sgn * (y + 1.0), 0.6, 1.0, 0.08, 1.2, { solid: false });
+        }
       }
-      this.box('cabinet', -30, sgn * 12, 0.5, 0.8, 0.5, 1.0);
+      if (this.model('SM_Prop_Cabinet', -30, sgn * 12, 0, CABINET, { yaw: 90 })) this.box('cabinet', -30, sgn * 12, 0.9, 0.6, 0.8, 1.8, { visible: false });
+      else this.box('cabinet', -30, sgn * 12, 0.5, 0.8, 0.5, 1.0);
+      if (this.model('SM_Prop_Wheelchair', -35, sgn * 12, 0, WHEELCHAIR, { yaw: sgn * 35 })) this.solid(-35, sgn * 12, 0.5, 0.7, 0.7, 1.0);
       // Offices
       for (const [x, y] of [[-16, 9], [-11, 9], [-6, 9.5], [-16, 14.5], [-11, 14.5], [-5.5, 15]]) {
         this.box('desk', x, sgn * y, 0.375, 1.6, 0.8, 0.75);
@@ -319,16 +348,25 @@ export class Level {
       for (const x of [8, 12]) this.box('hood', x, sgn * 24.4, 1.1, 2.1, 0.85, 2.2);
       // Stair cores and the east store rooms
       this.box('concrete', 30, sgn * 21.5, 2, 6, 6, 4);
-      this.box('wood', 24, sgn * 9, 0.6, 1.2, 1.2, 1.2);
-      this.box('wood', 24.2, sgn * 10.3, 0.45, 0.9, 0.9, 0.9, { yaw: 20 });
-      this.box('wood', 35.5, sgn * 8, 0.6, 1.2, 1.2, 1.2);
+      const crate = (cx, cy, size, yaw = 0) => {
+        if (this.model('SM_Prop_Crate', cx, cy, 0, CRATE, { yaw, scale: size / 0.8 })) this.box('wood', cx, cy, size * 0.44, size, size, size * 0.88, { yaw, visible: false });
+        else this.box('wood', cx, cy, size / 2, size, size, size, { yaw });
+      };
+      crate(24, sgn * 9, 1.2);
+      crate(24.2, sgn * 10.3, 0.9, 20);
+      crate(35.5, sgn * 8, 1.2);
+      for (const [dx, dy] of [[37.2, 8.4], [37.3, 9.2]]) if (this.model('SM_Prop_Drum', dx, sgn * dy, 0, DRUM, { yaw: dx * 40 })) this.solid(dx, sgn * dy, 0.45, 0.6, 0.6, 0.9);
       this.box('wood', 33, sgn * 12.5, 0.55, 3, 0.35, 1.1, { yaw: 35 * sgn });
     }
     // Pharmacy shelving (south offices) and counter
     for (const y of [-9, -13, -17]) this.box('shelf', -14, y, 1.05, 6, 0.6, 2.1);
     this.box('desk', -6, -7, 0.55, 4, 0.8, 1.1);
     // Corridor: gurneys and barricades
-    [[-24, 2, 4], [-4, -2, -6], [16, 2, 8], [34, -2, -3]].forEach(([x, y, yaw]) => this.box('gurney', x, y, 0.45, 2.0, 0.7, 0.9, { yaw }));
+    [[-24, 2, 4], [-4, -2, -6], [16, 2, 8], [34, -2, -3]].forEach(([x, y, yaw]) => {
+      if (this.model('SM_Prop_Bed', x, y, 0, BED, { yaw: yaw + 90, scale: [0.72, 0.98, 0.9] })) this.box('gurney', x, y, 0.45, 2.0, 0.7, 0.9, { yaw, visible: false });
+      else this.box('gurney', x, y, 0.45, 2.0, 0.7, 0.9, { yaw });
+    });
+    [[-13, -2.6, 30], [26, 2.6, -70]].forEach(([x, y, yaw]) => { if (this.model('SM_Prop_Wheelchair', x, y, 0, WHEELCHAIR, { yaw })) this.solid(x, y, 0.5, 0.7, 0.7, 1.0); });
     [[-26.5, 1.5], [5, -1.5], [21.5, 1.5]].forEach(([x, y]) => this.box('wood', x, y, 0.55, 3, 0.4, 1.1, { yaw: 90 }));
     // Exit signs
     for (const [x, y, side] of [[-39.75, 0, 1], [39.75, 15, 0], [39.75, -15, 0]]) this.box('exit', x, y, 3.3, 0.08, 0.9, 0.3, { solid: false });

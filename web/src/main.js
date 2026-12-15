@@ -4,7 +4,7 @@ import { Hud } from './hud.js';
 import { Audio } from './audio.js';
 import { HEROES, WEAPONS, DIFFICULTY } from './data.js';
 import { Post } from './post.js';
-import { loadTextures, keyArtUrl } from './assets.js';
+import { loadTextures, loadModels, keyArtUrl } from './assets.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('game');
@@ -58,7 +58,7 @@ let ready = false;
 const playBtn = $('play');
 playBtn.disabled = true;
 playBtn.textContent = 'LOADING 0%';
-loadTextures(renderer, (f) => { playBtn.textContent = `LOADING ${Math.round(f * 100)}%`; }).then(() => {
+Promise.all([loadTextures(renderer, (f) => { playBtn.textContent = `LOADING ${Math.round(f * 100)}%`; }), loadModels()]).then(() => {
   ready = true; playBtn.disabled = false; playBtn.textContent = 'PLAY';
 });
 document.querySelectorAll('.hero').forEach((e) => e.addEventListener('click', () => { choice.hero = +e.dataset.i; refreshMenu(); }));
@@ -163,7 +163,7 @@ function frame(now) {
   const showGun = !P.scoped && !P.dead;
   if (post) {
     const hurt = P.dead || P.downed ? 0.8 : Math.max(0, (40 - P.health) / 40) * 0.6;
-    post.render(game.scene, P.camera, P.vm.scene, P.vm.camera, showGun, hurt);
+    post.render(game.scene, P.camera, P.vm.scene, P.vm.camera, showGun, hurt, game.slowNow ? (1 - game.slowNow) / 0.82 : 0);
     return;
   }
   renderer.render(game.scene, P.camera);

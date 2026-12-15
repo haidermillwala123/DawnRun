@@ -9,18 +9,18 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 const GradeShader = {
-  uniforms: { tDiffuse: { value: null }, uFringe: { value: 0.0016 }, uHurt: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, uFringe: { value: 0.0016 }, uHurt: { value: 0 }, uSlow: { value: 0 } },
   vertexShader: /* glsl */`
     varying vec2 vUv;
     void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: /* glsl */`
-    uniform sampler2D tDiffuse; uniform float uFringe; uniform float uHurt;
+    uniform sampler2D tDiffuse; uniform float uFringe; uniform float uHurt; uniform float uSlow;
     varying vec2 vUv;
     void main() {
       vec2 d = vUv - 0.5;
       float r2 = dot(d, d);
       // Lens fringing grows toward the edges of the frame.
-      vec2 off = d * r2 * (uFringe * 6.0 + uHurt * 0.02);
+      vec2 off = d * r2 * (uFringe * 6.0 + uHurt * 0.02 + uSlow * 0.03);
       vec3 c = vec3(texture2D(tDiffuse, vUv + off).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - off).b);
       // Split tone: cool shadows, warm highlights, like a night shoot lit by sodium lamps.
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -31,6 +31,9 @@ const GradeShader = {
       c = max(c, 0.0);
       // Hurt: drain the colour and push red.
       c = mix(c, vec3(l * 1.2, l * 0.35, l * 0.3), uHurt * 0.55);
+      // Slow motion: cooler, less colour, darker edges.
+      c = mix(c, vec3(l * 0.9, l * 0.98, l * 1.12), uSlow * 0.45);
+      c *= 1.0 - uSlow * smoothstep(0.08, 0.5, r2) * 0.7;
       gl_FragColor = vec4(c, 1.0);
     }`,
 };
@@ -59,11 +62,12 @@ export class Post {
     this.composer.setSize(w, h);
   }
 
-  render(scene, camera, gunScene, gunCamera, showGun, hurt = 0) {
+  render(scene, camera, gunScene, gunCamera, showGun, hurt = 0, slow = 0) {
     this.world.scene = scene; this.world.camera = camera;
     this.gun.scene = gunScene; this.gun.camera = gunCamera;
     this.gun.enabled = showGun;
     this.grade.uniforms.uHurt.value = hurt;
+    this.grade.uniforms.uSlow.value = slow;
     this.composer.render();
   }
 }
