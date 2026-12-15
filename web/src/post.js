@@ -1,0 +1,69 @@
+// High-quality frame: the world and the gun are drawn into a multisampled HDR buffer, then
+// bloom (lamps, muzzle flash, the exit signs and the moon glow), a colour grade with a
+// little lens fringing, and finally ACES tone mapping. Low quality skips all of this.
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+
+const GradeShader = {
+  uniforms: { tDiffuse: { value: null }, uFringe: { value: 0.0016 }, uHurt: { value: 0 } },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D tDiffuse; uniform float uFringe; uniform float uHurt;
+    varying vec2 vUv;
+    void main() {
+      vec2 d = vUv - 0.5;
+      float r2 = dot(d, d);
+      // Lens fringing grows toward the edges of the frame.
+      vec2 off = d * r2 * (uFringe * 6.0 + uHurt * 0.02);
+      vec3 c = vec3(texture2D(tDiffuse, vUv + off).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - off).b);
+      // Split tone: cool shadows, warm highlights, like a night shoot lit by sodium lamps.
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      float hi = smoothstep(0.05, 0.9, l);
+      c *= mix(vec3(0.92, 1.0, 1.08), vec3(1.07, 1.0, 0.9), hi);
+      // A touch more contrast in the mids and a little extra saturation.
+      c = mix(vec3(l), c, 1.08);
+      c = max(c, 0.0);
+      // Hurt: drain the colour and push red.
+      c = mix(c, vec3(l * 1.2, l * 0.35, l * 0.3), uHurt * 0.55);
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+};
+
+export class Post {
+  constructor(renderer) {
+    this.renderer = renderer;
+    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: renderer.capabilities.isWebGL2 ? 4 : 0 });
+    this.composer = new EffectComposer(renderer, rt);
+    this.world = new RenderPass(null, null);
+    this.gun = new RenderPass(null, null);
+    this.gun.clear = false;
+    this.gun.clearDepth = true;
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.55, 0.45, 0.92);
+    this.grade = new ShaderPass(GradeShader);
+    this.composer.addPass(this.world);
+    this.composer.addPass(this.gun);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(this.grade);
+    this.composer.addPass(new OutputPass());
+  }
+
+  setSize(w, h) {
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(w, h);
+  }
+
+  render(scene, camera, gunScene, gunCamera, showGun, hurt = 0) {
+    this.world.scene = scene; this.world.camera = camera;
+    this.gun.scene = gunScene; this.gun.camera = gunCamera;
+    this.gun.enabled = showGun;
+    this.grade.uniforms.uHurt.value = hurt;
+    this.composer.render();
+  }
+}

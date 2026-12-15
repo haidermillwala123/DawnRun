@@ -1,0 +1,6 @@
+# The browser build is deployed by Vercel, which does not fetch Git LFS files,
+# so its images and sounds are stored as ordinary files.
+*.jpg -filter -diff -merge -lockable binary
+*.png -filter -diff -merge -lockable binary
+*.wav -filter -diff -merge -lockable binary
+*.mp3 -filter -diff -merge -lockable binary

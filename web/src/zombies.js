@@ -54,8 +54,8 @@ export class Zombie {
 
   build() {
     const S = this.stats;
-    this.skin = new THREE.MeshLambertMaterial({ color: S.skin });
-    this.cloth = new THREE.MeshLambertMaterial({ color: S.color });
+    this.skin = new THREE.MeshStandardMaterial({ color: S.skin, roughness: 0.55, metalness: 0 });
+    this.cloth = new THREE.MeshStandardMaterial({ color: S.color, roughness: 0.9, metalness: 0 });
     const root = new THREE.Group();
     const body = new THREE.Group(); // pivots at the hips
     body.position.y = 0.92;
@@ -83,11 +83,11 @@ export class Zombie {
     };
     this.rig = { root, body, torso, neck, head, jaw, aL: arm(-1), aR: arm(1), lL: leg(-1), lR: leg(1) };
     if (this.type === 'brute') {
-      const plate = new THREE.Mesh(G.plate, new THREE.MeshLambertMaterial({ color: 0x3b3f44 }));
+      const plate = new THREE.Mesh(G.plate, new THREE.MeshStandardMaterial({ color: 0x3b3f44, roughness: 0.4, metalness: 0.8 }));
       plate.position.set(0, 0.05, 0.17); torso.add(plate);
     }
     if (this.type === 'boss') {
-      const armorMat = new THREE.MeshLambertMaterial({ color: 0x55505e });
+      const armorMat = new THREE.MeshStandardMaterial({ color: 0x55505e, roughness: 0.35, metalness: 0.85 });
       this.armorMeshes = [];
       for (const [x, y, z] of [[0, 0.1, 0.18], [0, 0.35, -0.18]]) { const p = new THREE.Mesh(G.plate, armorMat); p.position.set(x, y, z); torso.add(p); this.armorMeshes.push(p); }
       for (let i = 0; i < 5; i++) { const s = new THREE.Mesh(G.spike, armorMat); s.position.set(-0.2 + i * 0.1, 0.72, -0.12); s.rotation.x = -0.5; torso.add(s); this.armorMeshes.push(s); }
@@ -101,6 +101,7 @@ export class Zombie {
     this.mark.position.y = 2.1; this.mark.scale.setScalar(0.5); this.mark.visible = false; this.mark.renderOrder = 10;
     root.add(this.mark);
     this.mesh = root;
+    root.traverse((o) => { if (o.isMesh && o.material !== eyeMat && o !== this.weak) o.castShadow = true; });
     this.horde.scene.add(root);
     this.sync();
   }

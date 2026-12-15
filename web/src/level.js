@@ -3,29 +3,34 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { texture, radialTexture, windowsTexture } from './textures.js';
+import { pbr } from './assets.js';
 
 export const V = (x, y, z = 0) => new THREE.Vector3(x, z, -y);
 export const STEP = 0.45;
 const T = 0.3, H = 4.0, D2R = Math.PI / 180;
 
+// pbr: a surface from the Unreal project's own texture set (see assets.js), with the tile size in metres
+// and tint its Unreal material instance uses. tex: the procedural fallback while those load.
 const MATS = {
-  floor: { tex: 'floor', tile: 2.4 },
-  wall: { tex: 'wall', tile: 3.2 },
-  concrete: { tex: 'concrete', tile: 4 },
-  asphalt: { tex: 'asphalt', tile: 8 },
+  floor: { tex: 'floor', pbr: 'floor', tile: 2.2, tint: [0.85, 0.85, 0.8] },
+  wall: { tex: 'wall', pbr: 'wall', tile: 3.0, tint: [0.8, 0.82, 0.78] },
+  concrete: { tex: 'concrete', pbr: 'concrete', tile: 4, tint: [0.7, 0.7, 0.7] },
+  asphalt: { tex: 'asphalt', pbr: 'asphalt', tile: 5, tint: [1.0, 1.0, 1.0] },
   grass: { tex: 'grass', tile: 7 },
-  metal: { tex: 'metal', tile: 2.5 },
-  roof: { tex: 'roof', tile: 5 },
+  metal: { tex: 'metal', pbr: 'metal', tile: 1.8, tint: [0.8, 0.8, 0.8], metalness: 0.5 },
+  roof: { tex: 'roof', pbr: 'roof', tile: 4, tint: [0.65, 0.65, 0.65] },
   wood: { tex: 'wood', tile: 1.4 },
   fence: { tex: 'fence', tile: 3, transparent: true },
-  bed: { color: 0x7d858c }, sheet: { color: 0xa9b0b5 }, cabinet: { color: 0x44514e }, desk: { color: 0x4f3d2c },
-  partition: { color: 0x5d646b }, shelf: { color: 0x4b525a }, lab: { color: 0xb8bcb8 }, hood: { color: 0x9aa3a6 },
-  car: { color: 0x26323f }, car2: { color: 0x4a2a24 }, burnt: { color: 0x191513 }, glass: { color: 0x0d1318 },
-  ambulance: { color: 0xc9c9c0 }, sandbag: { color: 0x655a42 }, debris: { color: 0x34312c }, container: { color: 0x3a4f5e },
-  container2: { color: 0x6a3328 }, pole: { color: 0x2a2c30 }, trunk: { color: 0x2b2018 }, leaves: { color: 0x14221a },
-  hull: { color: 0x3b4237 }, exit: { color: 0x22ff77, emissive: true }, hazard: { color: 0xd6a21e }, helipad: { color: 0x2d3036 },
-  red: { color: 0xff2a1a, emissive: true }, warm: { color: 0xffd9a0, emissive: true }, cool: { color: 0xcfe3ff, emissive: true },
-  sodium: { color: 0xffa04a, emissive: true }, blocker: { color: 0x5a1e1a }, gurney: { color: 0x8e979c },
+  bed: { color: 0x7d858c, rough: 0.5, metal: 0.6 }, sheet: { color: 0xa9b0b5 }, cabinet: { color: 0x44514e, rough: 0.55, metal: 0.4 }, desk: { color: 0x4f3d2c, rough: 0.7 },
+  partition: { color: 0x5d646b, rough: 0.6 }, shelf: { color: 0x4b525a, rough: 0.5, metal: 0.5 }, lab: { color: 0xb8bcb8, rough: 0.35, metal: 0.2 }, hood: { color: 0x9aa3a6, rough: 0.3, metal: 0.8 },
+  car: { color: 0x26323f, rough: 0.25, metal: 0.5 }, car2: { color: 0x4a2a24, rough: 0.3, metal: 0.5 }, burnt: { color: 0x191513, rough: 0.95 }, glass: { color: 0x0d1318, rough: 0.05, metal: 0.9 },
+  ambulance: { color: 0xc9c9c0, rough: 0.3, metal: 0.3 }, sandbag: { color: 0x655a42 }, debris: { color: 0x34312c },
+  container: { color: 0x3a4f5e, pbr: 'iron', tile: 2.5, tint: [0.45, 0.62, 0.78], metalness: 0.4 },
+  container2: { color: 0x6a3328, pbr: 'iron', tile: 2.5, tint: [0.9, 0.6, 0.5], metalness: 0.4 },
+  pole: { color: 0x2a2c30, rough: 0.45, metal: 0.8 }, trunk: { color: 0x2b2018 }, leaves: { color: 0x14221a },
+  hull: { color: 0x3b4237, pbr: 'iron', tile: 2.5, tint: [0.5, 0.55, 0.45], metalness: 0.5 }, exit: { color: 0x22ff77, emissive: true, glow: 3 }, hazard: { color: 0xd6a21e, rough: 0.6 }, helipad: { color: 0x2d3036, pbr: 'concrete', tile: 4, tint: [0.35, 0.37, 0.4] },
+  red: { color: 0xff2a1a, emissive: true, glow: 4 }, warm: { color: 0xffd9a0, emissive: true, glow: 3 }, cool: { color: 0xcfe3ff, emissive: true, glow: 3 },
+  sodium: { color: 0xffa04a, emissive: true, glow: 3 }, blocker: { color: 0x5a1e1a, pbr: 'iron', tile: 2.5, tint: [0.75, 0.45, 0.4], metalness: 0.4 }, gurney: { color: 0x8e979c, rough: 0.4, metal: 0.7 },
 };
 
 // UVs in world units so one texture tiles the same on every box.
@@ -87,13 +92,20 @@ export class Level {
   material(key) {
     const m = MATS[key];
     if (m.mat) return m.mat;
-    if (m.tex) {
+    const P = m.pbr && pbr(m.pbr);
+    if (P) {
+      m.mat = new THREE.MeshStandardMaterial({
+        ...P, color: new THREE.Color().setRGB(...m.tint, THREE.LinearSRGBColorSpace),
+        roughness: 1, metalness: m.metalness || 0, normalScale: new THREE.Vector2(1, 1),
+      });
+    } else if (m.tex) {
       const t = texture(m.tex, 1);
       m.mat = new THREE.MeshLambertMaterial({ map: t, transparent: !!m.transparent, alphaTest: m.transparent ? 0.4 : 0, side: m.transparent ? THREE.DoubleSide : THREE.FrontSide });
     } else if (m.emissive) {
-      m.mat = new THREE.MeshBasicMaterial({ color: m.color, fog: false });
+      // Above 1.0 so the lamps reach the bloom pass.
+      m.mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(m.color).multiplyScalar(m.glow || 1), fog: false });
     } else {
-      m.mat = new THREE.MeshLambertMaterial({ color: m.color });
+      m.mat = new THREE.MeshStandardMaterial({ color: m.color, roughness: m.rough ?? 0.85, metalness: m.metal ?? 0 });
     }
     return m.mat;
   }
@@ -102,7 +114,7 @@ export class Level {
   box(mat, cx, cy, cz, sx, sy, sz, { solid = true, yaw = 0, visible = true, shoot = true, tag } = {}) {
     if (visible) {
       const g = new THREE.BoxGeometry(sx, sz, sy);
-      if (MATS[mat].tex) scaleUV(g, sx, sz, sy, MATS[mat].tile);
+      if (MATS[mat].tex || MATS[mat].pbr) scaleUV(g, sx, sz, sy, MATS[mat].tile);
       if (yaw) g.rotateY(yaw * D2R);
       g.translate(cx, cz, -cy);
       if (!this.parts.has(mat)) this.parts.set(mat, []);
@@ -386,6 +398,7 @@ export class Level {
       const g = mergeGeometries(geos.map((x) => x.index ? x : x), false);
       const mesh = new THREE.Mesh(g, this.material(key));
       mesh.matrixAutoUpdate = false;
+      if (!MATS[key].emissive && !MATS[key].transparent) { mesh.castShadow = true; mesh.receiveShadow = true; }
       this.group.add(mesh);
       geos.forEach((x) => x.dispose());
     }
@@ -441,7 +454,7 @@ export class Level {
     this.starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 1.4, sizeAttenuation: false, fog: false, transparent: true, opacity: 0.8 });
     this.scene.add(new THREE.Points(sg, this.starMat));
     // Moon
-    const moon = new THREE.Mesh(new THREE.SphereGeometry(14, 16, 12), new THREE.MeshBasicMaterial({ color: 0xdfe6ee, fog: false }));
+    const moon = new THREE.Mesh(new THREE.SphereGeometry(14, 16, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xdfe6ee).multiplyScalar(2.2), fog: false }));
     const p = 35 * D2R, yw = 40 * D2R;
     moon.position.copy(V(-Math.cos(p) * Math.cos(yw) * 500, -Math.cos(p) * Math.sin(yw) * 500, Math.sin(p) * 500));
     this.scene.add(moon);
@@ -724,10 +737,41 @@ export class Level {
       this.scene.add(p);
       this.pointLights.push(p);
     }
+    // Glows on pickups and objectives share a second fixed pool, so the number of lights never
+    // changes during play (a change makes every material recompile, which shows as a hitch).
+    this.glows = [];
+    this.glowLights = [];
+    for (let i = 0; i < 4; i++) {
+      const p = new THREE.PointLight(0xffffff, 0, 5, 1.5);
+      this.scene.add(p);
+      this.glowLights.push(p);
+    }
     this.lightTimer = 0;
   }
 
+  addGlow(obj, color, intensity, range, y = 0) {
+    const gl = { obj, color, intensity, range, y, pos: new THREE.Vector3() };
+    this.glows.push(gl);
+    return gl;
+  }
+
+  updateGlows(px, py, pz) {
+    this.glows = this.glows.filter((g) => g.obj.parent);
+    const me = V(px, py, pz);
+    for (const g of this.glows) { g.obj.getWorldPosition(g.pos); g.pos.y += g.y; g.d = g.pos.distanceToSquared(me); }
+    const near = this.glows.filter((g) => g.obj.visible).sort((a, b) => a.d - b.d);
+    this.glowLights.forEach((p, i) => {
+      const g = near[i];
+      if (!g) { p.intensity = 0; return; }
+      p.color.setHex(g.color);
+      p.position.copy(g.pos);
+      p.distance = g.range;
+      p.intensity = g.intensity;
+    });
+  }
+
   updateLights(dt, px, py, pz, time) {
+    this.updateGlows(px, py, pz);
     for (const L of this.lightDefs) {
       let k = 1;
       if (L.kind === 'red') k = 0.55 + 0.45 * Math.max(0, Math.sin(time * 3 + L.phase));

@@ -13,7 +13,7 @@ export class Player {
     this.heroIndex = heroIndex;
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.05, 1200);
     this.camera.rotation.order = 'YXZ';
-    this.vm = new ViewModel();
+    this.vm = new ViewModel(game.renderer);
     this.pos = { x: 0, y: 0, z: 0 };
     this.vel = { x: 0, y: 0, z: 0 };
     this.yaw = 0; this.pitch = 0;
@@ -54,6 +54,13 @@ export class Player {
     this.flashlight = new THREE.SpotLight(0xfff1dc, 40, 38, 0.42, 0.55, 1.2);
     this.flashlight.position.set(0.25, -0.2, 0);
     this.flashlight.target.position.set(0, 0, -1);
+    // Shadows from the flashlight: zombies throw long shapes on the walls behind them.
+    this.flashlight.castShadow = game.renderer.shadowMap.enabled;
+    this.flashlight.shadow.mapSize.set(1024, 1024);
+    this.flashlight.shadow.camera.near = 0.3;
+    this.flashlight.shadow.camera.far = 38;
+    this.flashlight.shadow.bias = -0.0004;
+    this.flashlight.shadow.normalBias = 0.03;
     this.camera.add(this.flashlight);
     this.camera.add(this.flashlight.target);
     game.scene.add(this.camera);

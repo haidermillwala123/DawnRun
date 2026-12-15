@@ -1,5 +1,6 @@
 // Missions, the sunrise clock, the spawn director and pickups (DawnRunGameMode.cpp), for one player.
 import * as THREE from 'three';
+import { envMap } from './assets.js';
 import { Level, V, MARKERS } from './level.js';
 import { Fx } from './fx.js';
 import { Horde } from './zombies.js';
@@ -20,6 +21,9 @@ export class Game {
     this.diff = DIFFICULTY[difficulty];
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0x0b0f17, 0.032);
+    // A dim image-based light so metal, car paint and wet skin pick up reflections.
+    this.scene.environment = envMap(renderer);
+    this.scene.environmentIntensity = 0.14;
     this.scene.add(new THREE.HemisphereLight(0x5a6a8c, 0x1a1612, 1.25));
     this.ambient = new THREE.AmbientLight(0x3a4258, 0.7);
     this.scene.add(this.ambient);
@@ -222,9 +226,7 @@ export class Game {
     if (kind === 'switch') { add(new THREE.BoxGeometry(0.8, 1.2, 0.25), 0x50565c, false, [0, 1.3, 0]); this.switchLight = add(new THREE.BoxGeometry(0.15, 0.15, 0.1), 0xff2200, true, [0, 1.6, 0.15]); }
     if (kind === 'cure') { add(new THREE.BoxGeometry(0.5, 0.4, 0.35), 0xdde4ea, false, [0, 1.1, 0]); add(new THREE.BoxGeometry(0.52, 0.06, 0.37), 0x22ffaa, true, [0, 1.2, 0]); }
     if (kind === 'crate') { add(new THREE.BoxGeometry(1.2, 0.7, 0.8), 0x3d4f3a, false, [0, 0.35, 0]); add(new THREE.BoxGeometry(1.22, 0.08, 0.82), 0xffcc33, true, [0, 0.55, 0]); }
-    const glow = new THREE.PointLight(kind === 'cure' ? 0x22ffaa : kind === 'switch' ? 0xff4400 : 0x88aaff, 6, 5, 1.5);
-    glow.position.y = 1.2;
-    g.add(glow);
+    this.level.addGlow(g, kind === 'cure' ? 0x22ffaa : kind === 'switch' ? 0xff4400 : 0x88aaff, 6, 5, 1.2);
     g.position.copy(V(x, y, z));
     this.scene.add(g);
     const o = { kind, p: [x, y, z], g };
@@ -265,9 +267,7 @@ export class Game {
       m.scale.setScalar(1.6);
       g.add(m);
     }
-    const halo = new THREE.PointLight(kind === 'gun' ? WEAPONS[gun].color : kind === 'ammo' ? 0xffc23a : 0xff5555, 3, 3.5, 1.5);
-    halo.position.y = 0.5;
-    g.add(halo);
+    this.level.addGlow(g, kind === 'gun' ? WEAPONS[gun].color : kind === 'ammo' ? 0xffc23a : 0xff5555, 3, 3.5, 0.5);
     g.position.copy(V(x, y, z + 0.45));
     this.scene.add(g);
     this.pickups.push({ kind, x, y, z, g, gun });

@@ -1,16 +1,17 @@
 // First-person gun models drawn in their own pass so they never clip into walls.
 // Bob, sway and inertia give the weapon some weight; recoil kicks it back and up.
 import * as THREE from 'three';
+import { envMap } from './assets.js';
 import { WEAPONS } from './data.js';
 import { radialTexture } from './textures.js';
 
-const metal = new THREE.MeshLambertMaterial({ color: 0x3a4047 });
-const dark = new THREE.MeshLambertMaterial({ color: 0x24282d });
-const grip = new THREE.MeshLambertMaterial({ color: 0x3b352e });
-const wood = new THREE.MeshLambertMaterial({ color: 0x5a3a22 });
-const steel = new THREE.MeshLambertMaterial({ color: 0x8b9298 });
-const skin = new THREE.MeshLambertMaterial({ color: 0x8a6a55 });
-const glove = new THREE.MeshLambertMaterial({ color: 0x1e2126 });
+const metal = new THREE.MeshStandardMaterial({ color: 0x3a4047, roughness: 0.38, metalness: 0.85 });
+const dark = new THREE.MeshStandardMaterial({ color: 0x24282d, roughness: 0.55, metalness: 0.6 });
+const grip = new THREE.MeshStandardMaterial({ color: 0x3b352e, roughness: 0.85, metalness: 0 });
+const wood = new THREE.MeshStandardMaterial({ color: 0x5a3a22, roughness: 0.6, metalness: 0 });
+const steel = new THREE.MeshStandardMaterial({ color: 0x8b9298, roughness: 0.25, metalness: 1 });
+const skin = new THREE.MeshStandardMaterial({ color: 0x8a6a55, roughness: 0.6, metalness: 0 });
+const glove = new THREE.MeshStandardMaterial({ color: 0x1e2126, roughness: 0.8, metalness: 0 });
 
 function part(parent, mat, w, h, d, x, y, z) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -31,7 +32,7 @@ function barrel(parent, mat, r, len, x, y, z) {
 function buildGun(i) {
   const W = WEAPONS[i];
   const g = new THREE.Group();
-  const accent = new THREE.MeshLambertMaterial({ color: W.color, emissive: W.color, emissiveIntensity: 0.25 });
+  const accent = new THREE.MeshStandardMaterial({ color: W.color, emissive: W.color, emissiveIntensity: 0.35, roughness: 0.4, metalness: 0.3 });
   let muzzle = -0.6, magMesh;
   switch (i) {
     case 0: case 4: { // assault rifle / LMG
@@ -112,10 +113,11 @@ function buildKnife() {
 }
 
 export class ViewModel {
-  constructor() {
+  constructor(renderer) {
     this.scene = new THREE.Scene();
+    if (renderer) { this.scene.environment = envMap(renderer); this.scene.environmentIntensity = 0.55; }
     this.camera = new THREE.PerspectiveCamera(58, 1, 0.01, 10);
-    this.scene.add(new THREE.HemisphereLight(0x8fa3c4, 0x2a2420, 1.4));
+    this.scene.add(new THREE.HemisphereLight(0x8fa3c4, 0x2a2420, 1.0));
     const key = new THREE.DirectionalLight(0xffe6c8, 1.4);
     key.position.set(0.5, 1, 0.6);
     this.scene.add(key);

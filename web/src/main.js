@@ -3,6 +3,8 @@ import { Game } from './game.js';
 import { Hud } from './hud.js';
 import { Audio } from './audio.js';
 import { HEROES, WEAPONS, DIFFICULTY } from './data.js';
+import { Post } from './post.js';
+import { loadTextures, keyArtUrl } from './assets.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('game');
@@ -15,7 +17,12 @@ try {
   l.textContent = 'Dawn Run needs WebGL, and this browser has it switched off. Try Chrome, Edge or Firefox on a computer with hardware acceleration turned on.';
   throw e;
 }
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+// Graphics: High draws through the post stack with flashlight shadows; Low draws straight to the screen.
+let gfx = localStorage.getItem('dawnrun.gfx') || 'high';
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, gfx === 'high' ? 1.25 : 1));
+renderer.shadowMap.enabled = gfx === 'high';
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+let post = gfx === 'high' ? new Post(renderer) : null;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.3;
@@ -30,15 +37,36 @@ const sens = 0.0022;
 // ---------- Menu ----------
 $('heroes').innerHTML = HEROES.map((h, i) => `<div class="hero" data-i="${i}" style="--c:#${h.color.toString(16).padStart(6, '0')}"><b>${h.name}</b><small>${h.role}</small><p>${h.blurb}</p><div class="gun">${WEAPONS[h.weapon].name}  /  Q ${h.ability}  /  X ${h.ult}</div></div>`).join('');
 $('diffs').innerHTML = DIFFICULTY.map((d, i) => `<button data-i="${i}">${d.name}</button>`).join('');
+$('gfx').innerHTML = ['high', 'low'].map((g) => `<button data-g="${g}">${g === 'high' ? 'HIGH' : 'LOW (FASTER)'}</button>`).join('');
+if (keyArtUrl) $('menu').style.backgroundImage = `linear-gradient(rgba(0,0,0,0.35), rgba(0,0,0,0.75)), url(${keyArtUrl})`;
 const refreshMenu = () => {
   document.querySelectorAll('.hero').forEach((e) => e.classList.toggle('on', +e.dataset.i === choice.hero));
   document.querySelectorAll('#diffs button').forEach((e) => e.classList.toggle('on', +e.dataset.i === choice.difficulty));
+  document.querySelectorAll('#gfx button').forEach((e) => e.classList.toggle('on', e.dataset.g === gfx));
 };
+document.querySelectorAll('#gfx button').forEach((e) => e.addEventListener('click', () => {
+  gfx = e.dataset.g;
+  localStorage.setItem('dawnrun.gfx', gfx);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, gfx === 'high' ? 1.25 : 1));
+  renderer.shadowMap.enabled = gfx === 'high';
+  post = gfx === 'high' ? (post || new Post(renderer)) : null;
+  resize();
+  refreshMenu();
+}));
+// The Unreal textures load while the menu is up; PLAY waits for them.
+let ready = false;
+const playBtn = $('play');
+playBtn.disabled = true;
+playBtn.textContent = 'LOADING 0%';
+loadTextures(renderer, (f) => { playBtn.textContent = `LOADING ${Math.round(f * 100)}%`; }).then(() => {
+  ready = true; playBtn.disabled = false; playBtn.textContent = 'PLAY';
+});
 document.querySelectorAll('.hero').forEach((e) => e.addEventListener('click', () => { choice.hero = +e.dataset.i; refreshMenu(); }));
 document.querySelectorAll('#diffs button').forEach((e) => e.addEventListener('click', () => { choice.difficulty = +e.dataset.i; refreshMenu(); }));
 refreshMenu();
 
 function start() {
+  if (!ready) return;
   audio.start();
   if (game) disposeGame();
   $('loading').style.display = 'flex';
@@ -116,6 +144,7 @@ window.addEventListener('blur', () => { if (game) for (const k in game.player.ke
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
+  if (post) post.setSize(w, h);
   if (game) { game.player.camera.aspect = w / h; game.player.camera.updateProjectionMatrix(); }
 }
 window.addEventListener('resize', resize);
@@ -130,10 +159,17 @@ function frame(now) {
   if (!game) return;
   game.update(dt);
   hud.update(dt, game);
-  renderer.render(game.scene, game.player.camera);
-  if (!game.player.scoped && !game.player.dead) {
+  const P = game.player;
+  const showGun = !P.scoped && !P.dead;
+  if (post) {
+    const hurt = P.dead || P.downed ? 0.8 : Math.max(0, (40 - P.health) / 40) * 0.6;
+    post.render(game.scene, P.camera, P.vm.scene, P.vm.camera, showGun, hurt);
+    return;
+  }
+  renderer.render(game.scene, P.camera);
+  if (showGun) {
     renderer.clearDepth();
-    renderer.render(game.player.vm.scene, game.player.vm.camera);
+    renderer.render(P.vm.scene, P.vm.camera);
   }
 }
 requestAnimationFrame(frame);

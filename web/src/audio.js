@@ -1,4 +1,19 @@
-// All sound is synthesised with WebAudio at run time (the game's .wav files are Unreal assets).
+// Sound is synthesised with WebAudio at run time. When the Unreal project's WAVs are dropped into
+// src/assets/audio (named like the Unreal assets, e.g. S_Fire_Rifle.wav), those files are played instead.
+import { soundUrls } from './assets.js';
+
+const pick = (prefix, n) => () => { const have = []; for (let i = 1; i <= n; i++) if (soundUrls[prefix + i]) have.push(prefix + i); return have[Math.floor(Math.random() * have.length)]; };
+const FILES = {
+  shot: o => ({ rifle: 'S_Fire_Rifle', smg: 'S_Fire_SMG', shotgun: 'S_Fire_Shotgun', marksman: 'S_Fire_Marksman' })[o.kind || 'rifle'],
+  reload: () => 'S_Reload_Rifle',
+  explosion: pick('S_Explosion_0', 2),
+  groan: o => (o.type === 'brute' || o.type === 'boss') ? 'S_Brute_Roar' : pick('S_Zombie_Moan_0', 6)(),
+  swipe: pick('S_Zombie_Attack_0', 4),
+  zdie: pick('S_Zombie_Death_0', 4),
+  slam: () => 'S_Brute_Attack',
+  scream: () => 'S_Scream', shove: () => 'S_Shove', hit: () => 'S_UI_Hit', headshot: () => 'S_UI_HitHead',
+  kill: () => 'S_UI_Kill', ult: () => 'S_Ult', beep: () => 'S_Ping', radio: () => 'S_Radio',
+};
 // Gunshots are layered: a sharp crack, a body, a low thump and a tail, which is what makes them feel heavy.
 export class Audio {
   constructor() {
@@ -30,6 +45,23 @@ export class Audio {
     const nd = this.noise.getChannelData(0);
     for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
     this.ambience();
+    this.buffers = {};
+    for (const [k, url] of Object.entries(soundUrls))
+      fetch(url).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b)).then(buf => { this.buffers[k] = buf; }).catch(() => {});
+  }
+
+  // Plays a recorded file if one was supplied for this sound; returns false to fall back to the synth.
+  file(name, opt) {
+    const f = FILES[name], key = f && f(opt), buf = key && this.buffers[key];
+    if (!buf) return false;
+    const o = this.out(opt.pos, opt.vol ?? 1, 0.4);
+    if (!o) return true;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = (opt.pitch || 1) * (0.97 + Math.random() * 0.06);
+    src.connect(o);
+    src.start();
+    return true;
   }
 
   setListener(x, y, yaw, indoor) {
@@ -102,6 +134,7 @@ export class Audio {
 
   play(name, opt = {}) {
     if (!this.ctx) return;
+    if (this.file(name, opt)) return;
     const fn = this[`s_${name}`];
     if (fn) fn.call(this, this.ctx.currentTime, opt);
   }
