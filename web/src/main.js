@@ -84,13 +84,14 @@ function start() {
 }
 
 function disposeGame() {
+  hud.cut.clear();
   game.scene.traverse((o) => { o.geometry?.dispose?.(); });
   game = null;
 }
 
 $('play').addEventListener('click', start);
 $('again').addEventListener('click', () => { $('endScreen').style.display = 'none'; hud.show(false); $('menu').style.display = 'flex'; });
-$('quit').addEventListener('click', (e) => { e.stopPropagation(); if (game) { game.over = true; } $('pause').style.display = 'none'; hud.show(false); $('menu').style.display = 'flex'; });
+$('quit').addEventListener('click', (e) => { e.stopPropagation(); if (game) { game.over = true; } hud.cut.clear(); $('pause').style.display = 'none'; hud.show(false); $('menu').style.display = 'flex'; });
 $('pause').addEventListener('click', () => lock());
 $('loading').style.display = 'none';
 
@@ -109,7 +110,7 @@ document.addEventListener('pointerlockchange', () => {
 canvas.addEventListener('click', () => { if (game && !game.over && !locked()) lock(); });
 
 document.addEventListener('mousemove', (e) => {
-  if (!game || game.paused || game.over || !locked()) return;
+  if (!game || game.paused || game.over || !locked() || hud.cut.playing) return;
   // Browsers sometimes report a big jump right after the pointer locks; skip it.
   if (performance.now() - lockedAt < 120 || Math.abs(e.movementX) > 400 || Math.abs(e.movementY) > 400) return;
   const P = game.player;
@@ -119,6 +120,7 @@ document.addEventListener('mousemove', (e) => {
   P.look.dx += e.movementX; P.look.dy += e.movementY;
 });
 document.addEventListener('mousedown', (e) => {
+  if (hud.cut.playing) { hud.cut.skip(); return; }
   if (!game || game.paused || !locked()) return;
   if (e.button === 0) game.player.mouse.left = true;
   if (e.button === 2) game.player.mouse.right = true;
@@ -133,6 +135,7 @@ document.addEventListener('wheel', (e) => { if (game && !game.paused && locked()
 const GAME_KEYS = new Set(['Space', 'Tab', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'KeyV', 'KeyX', 'KeyC', 'ControlLeft', 'KeyG', 'KeyL']);
 document.addEventListener('keydown', (e) => {
   if (!game || game.over) return;
+  if (hud.cut.playing) { if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); hud.cut.skip(); } return; }
   if (GAME_KEYS.has(e.code) && locked()) e.preventDefault();
   if (e.repeat) return;
   game.player.key(e.code, true);
@@ -156,6 +159,7 @@ function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   renderer.clear();
+  hud.cut.update();
   if (!game) return;
   game.update(dt);
   hud.update(dt, game);

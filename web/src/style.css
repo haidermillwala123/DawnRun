@@ -134,3 +134,18 @@ button.on { border-color: #ffcf8a; color: #ffcf8a; }
 #endStats b { color: #fff; font-size: 20px; }
 #pause p { margin: 12px 0 20px; color: rgba(255,255,255,0.7); }
 @media (max-width: 760px) { #heroes { grid-template-columns: repeat(2, 1fr); } .controls { grid-template-columns: repeat(2, 1fr); } .panel h1 { font-size: 36px; letter-spacing: 8px; } }
+
+/* Cutscene stills */
+#cutscene { position: fixed; inset: 0; z-index: 50; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.4s; overflow: hidden; }
+#cutscene.on { opacity: 1; pointer-events: auto; }
+#cutscene .img { position: absolute; inset: 0; background-size: cover; background-position: center; }
+#cutscene .img.zoom { animation: csZoom 5s ease-out forwards; }
+@keyframes csZoom { from { transform: scale(1.08); } to { transform: scale(1); } }
+#cutscene .bars { position: absolute; inset: 0; box-shadow: inset 0 9vh 0 #000, inset 0 -9vh 0 #000; }
+#cutscene .cap { position: absolute; left: 6vw; bottom: 13vh; color: #f3efe8; text-shadow: 0 2px 12px rgba(0,0,0,0.9); }
+#cutscene .cap b { display: block; font-size: 34px; letter-spacing: 6px; color: #ffb35c; }
+#cutscene .cap span { font-size: 18px; letter-spacing: 1px; }
+#cutscene .skip { position: absolute; right: 4vw; bottom: 3vh; font-size: 11px; letter-spacing: 2px; color: rgba(255,255,255,0.45); }
+#vale img { width: 54px; height: 54px; object-fit: cover; float: left; margin: 0 10px 4px 0; border: 1px solid #57d3a0; }
+#endScreen.art { background-size: cover; background-position: center; }
+#endScreen.art .panel { background: rgba(5,8,12,0.72); }

@@ -102,6 +102,10 @@ export class Game {
     this.clearObjects();
     const v = this.versions;
     const P = this.player;
+    const cut = this.hud.cut;
+    if (id === 'M1') cut.play('intro');
+    const scene = { M1: 'm1', M2: 'm2', M3: 'm3', M4: 'm4', M5: 'boss' }[id];
+    if (scene) cut.play(scene);
     switch (id) {
       case 'M1':
         if (v.m1 === 'A') {
@@ -184,6 +188,7 @@ export class Game {
   }
 
   safeRoom(drop, next) {
+    this.hud.cut.play('saferoom');
     this.safeNext = next;
     this.safeT = 25;
     this.spawnObject('crate', drop[0], drop[1], drop[2]);
@@ -197,7 +202,7 @@ export class Game {
     this.shake(0.8);
     this.hitStop(0.15);
     this.slowMo(2.4, 0.18, true);
-    setTimeout(() => { if (!this.over) this.startMission('ESCAPE'); }, 2500);
+    setTimeout(() => { if (!this.over) this.hud.cut.play('bosskill', () => { if (!this.over) this.startMission('ESCAPE'); }); }, 2500);
   }
 
   win() {
@@ -441,6 +446,8 @@ export class Game {
   // ---------- Frame ----------
   update(rawDt) {
     if (this.paused || this.over) { if (this.over) this.player.updateCamera(rawDt, 0); return; }
+    // Cutscene still on screen: the world waits.
+    if (this.hud.cut.playing) { for (const k in this.player.keys) this.player.keys[k] = false; this.player.mouse.left = false; return; }
     let dt = Math.min(rawDt, 0.05);
     const ts = this.timeScale(rawDt);
     this.slowNow = ts;

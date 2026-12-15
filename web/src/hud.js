@@ -1,3 +1,4 @@
+import { Cutscenes, sceneUrl } from './cutscenes.js';
 // HUD drawn with plain DOM over the canvas.
 import * as THREE from 'three';
 import { V } from './level.js';
@@ -8,6 +9,7 @@ const NAMES = { walker: 'WALKER', runner: 'RUNNER', screamer: 'SCREAMER', brute:
 
 export class Hud {
   constructor() {
+    this.cut = new Cutscenes();
     this.el = $('hud');
     this.hits = [];
     this.flashT = 0;
@@ -35,7 +37,8 @@ export class Hud {
 
   vale(text) {
     const e = $('vale');
-    e.innerHTML = `<b>DR. VALE</b> ${text}`;
+    const face = sceneUrl('vale');
+    e.innerHTML = (face ? `<img src="${face}" alt="">` : '') + `<b>DR. VALE</b> ${text}`;
     e.classList.add('on');
     this.valeT = 4 + text.length * 0.05;
   }
@@ -115,7 +118,11 @@ export class Hud {
   }
 
   end(won, text, s) {
-    $('endScreen').style.display = 'flex';
+    const art = sceneUrl(won ? 'escape' : 'sunrise'), es = $('endScreen');
+    es.classList.toggle('art', !!art);
+    es.style.backgroundImage = art ? `url("${art}")` : '';
+    this.cut.clear();
+    es.style.display = 'flex';
     $('endTitle').textContent = won ? 'YOU GOT OUT' : 'DAWN RUN FAILED';
     $('endTitle').className = won ? 'won' : 'lost';
     $('endText').textContent = text;
