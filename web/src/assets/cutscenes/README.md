@@ -1,7 +1,8 @@
 # Cutscene images
 
 Put the Nano Banana images in this folder with these names. JPG, PNG or WebP all work,
-ideally 1920 by 1080. A missing image is simply skipped, so add them one at a time if you like.
+ideally 1920 by 1080. A missing image falls back to the in-engine cutscene of the same name (intro, m2, m3, m4, boss,
+bosskill, liftoff), so add them one at a time if you like. An image always takes priority.
 
 | File name   | Scene from the prompts doc | When the game shows it |
 |-------------|----------------------------|------------------------|
@@ -17,5 +18,5 @@ ideally 1920 by 1080. A missing image is simply skipped, so add them one at a ti
 | escape      | 10. Escape at dawn | Background of the win screen |
 | sunrise     | 11. Sunrise loss | Background of the lose screen |
 
-Full-screen scenes last about 4.5 seconds and the game waits while they show.
+Image scenes last about 4.5 seconds, in-engine scenes 8 to 12 and the game waits while they show.
 Click, Space or Enter skips one.

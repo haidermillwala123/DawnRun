@@ -189,6 +189,20 @@ export class Audio {
   s_pickup(t) { const o = this.out(null, 0.5, 0.2); this.tone(o, t, 'triangle', 880, 880, 0.08, 0.3); this.tone(o, t + 0.07, 'triangle', 1320, 1320, 0.12, 0.3); }
   s_objective(t) { const o = this.out(null, 0.6, 0.5); [523, 659, 784, 1047].forEach((f, i) => this.tone(o, t + i * 0.09, 'triangle', f, f, 0.35, 0.22)); }
   s_fail(t) { const o = this.out(null, 0.6, 0.5); [392, 330, 262].forEach((f, i) => this.tone(o, t + i * 0.18, 'triangle', f, f * 0.98, 0.4, 0.25)); }
+  // Cutscene sound: a low hit with a swell for an opening title, and an air whoosh on a camera cut.
+  s_sting(t) {
+    const o = this.out(null, 0.75, 0.8);
+    this.tone(o, t, 'sine', 70, 34, 2.2, 0.9, 0.01);
+    this.tone(o, t, 'sawtooth', 55, 52, 1.6, 0.07, 0.4);
+    this.env(this.noiseSrc(t, 2.4, 'lowpass', 380, 0.8), o, t, 0.02, 0.5, 1.8);
+    this.env(this.noiseSrc(t, 0.05, 'highpass', 3000), o, t, 0.001, 0.35, 0.05);
+  }
+  s_whoosh(t) {
+    const o = this.out(null, 0.35, 0.4);
+    const n = this.noiseSrc(t, 0.6, 'bandpass', 500, 1.4);
+    n.frequency.setValueAtTime(500, t); n.frequency.exponentialRampToValueAtTime(2600, t + 0.35);
+    this.env(n, o, t, 0.25, 0.6, 0.3);
+  }
   s_radio(t, { dur = 2 }) { const o = this.out(null, 0.18, 0); this.env(this.noiseSrc(t, 0.25, 'bandpass', 2200, 1), o, t, 0.01, 0.8, 0.2); this.env(this.noiseSrc(t + dur, 0.2, 'bandpass', 2400, 1), o, t + dur, 0.01, 0.6, 0.15); this.tone(o, t + dur, 'sine', 1200, 1200, 0.08, 0.3); }
   s_ping(t) { const o = this.out(null, 0.4, 0.2); this.tone(o, t, 'sine', 880, 880, 0.2, 0.3); }
   s_down(t) { const o = this.out(null, 0.8, 0.6); this.tone(o, t, 'sawtooth', 200, 50, 1.2, 0.4); }

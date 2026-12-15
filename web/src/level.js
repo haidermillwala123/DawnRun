@@ -787,6 +787,48 @@ export class Level {
     this.lightTimer = 0;
   }
 
+  // Light shafts (High and Ultra): a soft additive cone under each lamp, so the light reads in the haze.
+  addShafts() {
+    const vert = /* glsl */`
+      varying float vH; varying vec3 vN; varying vec3 vV;
+      #include <fog_pars_vertex>
+      void main() {
+        vH = uv.y;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal); vV = normalize(-mvPosition.xyz);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`;
+    const frag = /* glsl */`
+      uniform vec3 uColor; uniform float uK;
+      varying float vH; varying vec3 vN; varying vec3 vV;
+      #include <fog_pars_fragment>
+      void main() {
+        float edge = pow(abs(dot(vN, vV)), 2.2);
+        float a = uK * pow(vH, 1.6) * edge;
+        gl_FragColor = vec4(uColor * a, 1.0);
+        #include <fog_fragment>
+      }`;
+    this.shafts = [];
+    for (const L of this.lightDefs) {
+      if (L.kind === 'red') continue;
+      const floorZ = L.x > 56.8 && L.z > 6.5 ? 6.03 : 0.03;
+      const h = L.z - floorZ;
+      const r = L.kind === 'sodium' ? Math.min(3.4, h * 0.5) : 1.7;
+      const g = new THREE.CylinderGeometry(0.18, r, h, 20, 1, true);
+      const m = new THREE.ShaderMaterial({
+        uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uColor: { value: new THREE.Color(L.color) }, uK: { value: 0 } }]),
+        vertexShader: vert, fragmentShader: frag, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: true,
+      });
+      const mesh = new THREE.Mesh(g, m);
+      mesh.position.copy(V(L.x, L.y, floorZ + h / 2));
+      mesh.renderOrder = 2;
+      this.group.add(mesh);
+      L.shaft = mesh; L.shaftK = L.kind === 'sodium' ? 0.16 : 0.09;
+      this.shafts.push(mesh);
+    }
+  }
+
   addGlow(obj, color, intensity, range, y = 0) {
     const gl = { obj, color, intensity, range, y, pos: new THREE.Vector3() };
     this.glows.push(gl);
@@ -817,6 +859,7 @@ export class Level {
       L.k = k;
       L.halo.material.opacity = 0.7 * k;
       if (L.pool) L.pool.material.opacity = k;
+      if (L.shaft) L.shaft.material.uniforms.uK.value = L.shaftK * k;
     }
     this.lightTimer -= dt;
     if (this.lightTimer <= 0) {

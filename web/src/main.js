@@ -17,12 +17,19 @@ try {
   l.textContent = 'Dawn Run needs WebGL, and this browser has it switched off. Try Chrome, Edge or Firefox on a computer with hardware acceleration turned on.';
   throw e;
 }
-// Graphics: High draws through the post stack with flashlight shadows; Low draws straight to the screen.
+// Graphics. Low draws straight to the screen. High adds the post stack, flashlight and moon shadows.
+// Ultra renders at up to twice the resolution with sharper shadows and ambient occlusion.
+const GFX = { low: { ratio: 1 }, high: { ratio: 1.25 }, ultra: { ratio: 2 } };
 let gfx = localStorage.getItem('dawnrun.gfx') || 'high';
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, gfx === 'high' ? 1.25 : 1));
-renderer.shadowMap.enabled = gfx === 'high';
+if (!GFX[gfx]) gfx = 'high';
+const applyGfx = () => {
+  renderer.userData = { ...(renderer.userData || {}), gfx };
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, GFX[gfx].ratio));
+  renderer.shadowMap.enabled = gfx !== 'low';
+};
+applyGfx();
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-let post = gfx === 'high' ? new Post(renderer) : null;
+let post = gfx !== 'low' ? new Post(renderer, gfx) : null;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.3;
@@ -37,7 +44,7 @@ const sens = 0.0022;
 // ---------- Menu ----------
 $('heroes').innerHTML = HEROES.map((h, i) => `<div class="hero" data-i="${i}" style="--c:#${h.color.toString(16).padStart(6, '0')}"><b>${h.name}</b><small>${h.role}</small><p>${h.blurb}</p><div class="gun">${WEAPONS[h.weapon].name}  /  Q ${h.ability}  /  X ${h.ult}</div></div>`).join('');
 $('diffs').innerHTML = DIFFICULTY.map((d, i) => `<button data-i="${i}">${d.name}</button>`).join('');
-$('gfx').innerHTML = ['high', 'low'].map((g) => `<button data-g="${g}">${g === 'high' ? 'HIGH' : 'LOW (FASTER)'}</button>`).join('');
+$('gfx').innerHTML = ['ultra', 'high', 'low'].map((g) => `<button data-g="${g}">${{ ultra: 'ULTRA', high: 'HIGH', low: 'LOW (FASTER)' }[g]}</button>`).join('');
 if (keyArtUrl) $('menu').style.backgroundImage = `linear-gradient(rgba(0,0,0,0.35), rgba(0,0,0,0.75)), url(${keyArtUrl})`;
 const refreshMenu = () => {
   document.querySelectorAll('.hero').forEach((e) => e.classList.toggle('on', +e.dataset.i === choice.hero));
@@ -47,9 +54,9 @@ const refreshMenu = () => {
 document.querySelectorAll('#gfx button').forEach((e) => e.addEventListener('click', () => {
   gfx = e.dataset.g;
   localStorage.setItem('dawnrun.gfx', gfx);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, gfx === 'high' ? 1.25 : 1));
-  renderer.shadowMap.enabled = gfx === 'high';
-  post = gfx === 'high' ? (post || new Post(renderer)) : null;
+  applyGfx();
+  post = gfx !== 'low' ? (post || new Post(renderer, gfx)) : null;
+  post?.setGfx(gfx);
   resize();
   refreshMenu();
 }));
@@ -164,6 +171,13 @@ function frame(now) {
   game.update(dt);
   hud.update(dt, game);
   const P = game.player;
+  // In-engine cutscene: film the level through the cutscene camera, no gun, no HUD.
+  if (hud.cut.engineActive) {
+    const cam = hud.cut.camera;
+    if (post) post.render(game.scene, cam, P.vm.scene, P.vm.camera, false, 0, 0, { focus: hud.cut.focus, dof: hud.cut.dof });
+    else renderer.render(game.scene, cam);
+    return;
+  }
   const showGun = !P.scoped && !P.dead;
   if (post) {
     const hurt = P.dead || P.downed ? 0.8 : Math.max(0, (40 - P.health) / 40) * 0.6;

@@ -22,7 +22,7 @@ const sets = {};
 
 export function loadTextures(renderer, onProgress = () => {}) {
   const loader = new THREE.TextureLoader();
-  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const aniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
   const jobs = [];
   for (const s of SURFACES) {
     for (const m of ['d', 'n', 'r']) {

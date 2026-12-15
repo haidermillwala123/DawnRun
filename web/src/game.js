@@ -31,6 +31,18 @@ export class Game {
     this.level = new Level(this.scene);
     this.moon.position.copy(this.level.moonDir.clone().multiplyScalar(100));
     this.scene.add(this.moon);
+    // Moonlight casts shadows on High and Ultra: a tight map that follows the camera.
+    const gfx = renderer.userData.gfx || 'high';
+    if (gfx !== 'low') this.level.addShafts();
+    if (renderer.shadowMap.enabled) {
+      const m = this.moon, size = gfx === 'ultra' ? 4096 : 2048, r = gfx === 'ultra' ? 45 : 34;
+      m.castShadow = true;
+      m.shadow.mapSize.set(size, size);
+      Object.assign(m.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 260 });
+      m.shadow.camera.updateProjectionMatrix();
+      m.shadow.bias = -0.0004; m.shadow.normalBias = 0.05;
+      this.scene.add(m.target);
+    }
     this.fx = new Fx(this.scene);
     this.horde = new Horde(this.scene);
     this.horde.bossHealthMult = this.diff.bossHealth * 0.55;
@@ -52,6 +64,8 @@ export class Game {
     this.vale = [];
     this.wireHorde();
     this.versions = { m1: Math.random() < 0.5 ? 'A' : 'B', m2: Math.random() < 0.5 ? 'A' : 'B', m3: Math.random() < 0.5 ? 'A' : 'B', m4: Math.random() < 0.5 ? 'A' : 'B' };
+    this.baseFog = this.scene.fog.density;
+    this.setupCine();
     this.startMission('M1');
     this.refillPickups(true);
   }
@@ -102,10 +116,6 @@ export class Game {
     this.clearObjects();
     const v = this.versions;
     const P = this.player;
-    const cut = this.hud.cut;
-    if (id === 'M1') cut.play('intro');
-    const scene = { M1: 'm1', M2: 'm2', M3: 'm3', M4: 'm4', M5: 'boss' }[id];
-    if (scene) cut.play(scene);
     switch (id) {
       case 'M1':
         if (v.m1 === 'A') {
@@ -170,14 +180,21 @@ export class Game {
       case 'ESCAPE':
         this.setMission('ESCAPE  GET TO THE HELIPAD', { pos: [72, 0, 6], radius: 5, reach: true, needHeli: true });
         this.say('Bird is two minutes out... no, less. Get on that pad!');
+        if (this.heli) this.scene.remove(this.heli.g);
         this.heli = this.makeHeli();
         break;
     }
+    // Cutscenes go after the setup, so the shots can frame where everything now stands.
+    const cut = this.hud.cut;
+    if (id === 'M1') cut.play('intro');
+    const scene = { M1: 'm1', M2: 'm2', M3: 'm3', M4: 'm4', M5: 'boss' }[id];
+    if (scene) cut.play(scene);
     this.audio.play('objective');
   }
 
   setMission(title, obj) {
     this.objective = obj;
+    this.missionTitle = title;
     this.hud.mission(title);
   }
 
@@ -197,6 +214,7 @@ export class Game {
   }
 
   bossDead() {
+    if (this.boss) this.bossFall = { x: this.boss.pos.x, y: this.boss.pos.y, z: this.boss.pos.z };
     this.say("It's down! Subject Seven is down! I'm calling the bird.");
     this.hud.flash('SUBJECT SEVEN IS DOWN', 3);
     this.shake(0.8);
@@ -208,9 +226,8 @@ export class Game {
   win() {
     if (this.over || this.winT > 0) return;
     // A slow beat as the bird lifts off, then the win screen.
-    this.winT = 1.8;
-    this.slowMo(1.8, 0.25, true);
-    this.hud.flash('WHEELS UP', 1.8);
+    this.winT = 1.0;
+    this.slowMo(1.0, 0.3, true);
     this.shake(0.3);
   }
 
@@ -235,6 +252,7 @@ export class Game {
   }
 
   say(text) {
+    this.lastSay = text;
     this.hud.vale(text);
     this.audio.play('radio', { dur: Math.min(5, 1 + text.length * 0.045) });
   }
@@ -428,6 +446,152 @@ export class Game {
   }
   noise() {}
 
+  // ---------- Cinematics ----------
+  // In-engine cutscenes, filmed live in the level. Each scene is a short list of camera shots;
+  // the last shot of most scenes flies back into the player's eyes so play picks up without a cut.
+  setupCine() {
+    const cut = this.hud.cut;
+    cut.director = (name) => (this.cineShots[name] ? () => this.cineShots[name]() : null);
+    cut.onCue = (kind, shot) => {
+      if (kind === 'open') this.audio.play('sting');
+      else if (shot.dip !== false) this.audio.play('whoosh');
+      if (shot.line) this.audio.play('radio', { dur: Math.min(4, 1 + shot.line.length * 0.04) });
+    };
+    const W = (x, y, z) => V(x, y, z);
+    const P = this.player;
+    const eye = () => W(P.pos.x, P.pos.y, P.pos.z + 1.62);
+    const fwd = () => [Math.cos(P.yaw), Math.sin(P.yaw)];
+    const objPos = () => { const o = this.objective; const p = o?.pos || o?.track?.(); return p ? [p[0], p[1], p[2] || 0] : null; };
+    const missionCap = () => {
+      const [id, ...rest] = (this.missionTitle || '').split('  ');
+      const n = id.replace(/^M/, '');
+      return [/^\d$/.test(n) ? `MISSION ${n}` : id, rest.join('  ')];
+    };
+    // Last shot: from over the shoulder into the player's own view.
+    const handback = (dur = 1.8, extra = {}) => {
+      const [fx, fy] = fwd();
+      const back = this.clearDist(P.pos.x, P.pos.y, P.pos.z + 2.1, -fx, -fy, 0.25, 3.2);
+      return { from: W(P.pos.x - fx * back, P.pos.y - fy * back, P.pos.z + 2.1 + back * 0.2), look: () => W(P.pos.x + fx * 6, P.pos.y + fy * 6, P.pos.z + 1.2), toCam: () => P.camera, dur, fov: 48, dip: false, ...extra };
+    };
+    // Frames a point from the clearest side, then drifts around it.
+    const reveal = (p, dur, extra = {}) => {
+      const [x, y, z] = p;
+      let best = null;
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const d = this.clearDist(x, y, z + 1.0, Math.cos(a), Math.sin(a), 0.38, 6.5);
+        const d2 = this.clearDist(x, y, z + 1.0, Math.cos(a + 0.5), Math.sin(a + 0.5), 0.38, 6.5);
+        const s = Math.min(d, d2);
+        if (!best || s > best.s) best = { a, s };
+      }
+      const r = Math.max(1.6, best.s);
+      const c = (a, k) => W(x + Math.cos(a) * r * k, y + Math.sin(a) * r * k, z + 1.2 + r * k * 0.22);
+      return { from: c(best.a, 1), to: c(best.a + 0.5, 0.82), look: () => { const q = objPos() || p; return W(q[0], q[1], q[2] + 1.0); }, dur, fov0: 46, fov1: 40, ...extra };
+    };
+
+    this.cineShots = {
+      intro: () => [
+        { from: W(-97, 23, 15), look0: W(-50, 0, 3), to: W(-90, 16, 10), look1: W(-56, 0, 2), dur: 4.2, fov: 46, fog: 0.011, dof: 0,
+          cap: ['MIDNIGHT', 'The bird went down in the hospital yard.'] },
+        { from: W(-53.5, 10, 5), look0: W(-62, 0, 0.6), to: W(-55.5, 6.5, 3.2), look1: W(-63, -1, 0.9), dur: 3.6, fov: 40, fog: 0.018,
+          line: 'Is anyone alive on that bird? This is Dr. Vale. Answer me.' },
+        (() => {
+          const [fx, fy] = fwd(), b = this.clearDist(P.pos.x, P.pos.y, P.pos.z + 2, -fx, -fy, 0.1, 5);
+          const ahead = W(P.pos.x + fx * 9, P.pos.y + fy * 9, P.pos.z + 1.1);
+          return { from: W(P.pos.x - fx * b + fy * 1.6, P.pos.y - fy * b - fx * 1.6, P.pos.z + 2.4), look: ahead, to: W(P.pos.x - fx * b * 0.7 + fy * 0.8, P.pos.y - fy * b * 0.7 - fx * 0.8, P.pos.z + 2.0), dur: 3.4, fov: 46, dof: 0.35, cap: missionCap(), line: this.lastSay };
+        })(),
+        handback(1.7),
+      ],
+      m2: () => { const p = objPos(); return p ? [{ ...reveal(p, 3.6), cap: missionCap(), line: this.lastSay }, handback()] : null; },
+      m3: () => { const p = objPos(); return p ? [{ ...reveal(p, 3.6), cap: missionCap(), line: this.lastSay }, handback()] : null; },
+      m4: () => [
+        { from: W(97, 27, 17), look0: W(67, 0, 6), to: W(90, 21, 12.5), look1: W(68, 0, 7), dur: 3.8, fov: 44, fog: 0.012, dof: 0, cap: missionCap(), line: this.lastSay },
+        handback(),
+      ],
+      boss: () => {
+        const b = this.boss; if (!b) return null;
+        const dx = P.pos.x - b.pos.x, dy = P.pos.y - b.pos.y, l = Math.hypot(dx, dy) || 1;
+        const ux = dx / l, uy = dy / l, sx = -uy, sy = ux;
+        b.yaw = Math.atan2(uy, ux); b.sync?.();
+        const head = () => { const h = b.headPos(); return W(h.x, h.y, h.z); };
+        const at = (d, s, z) => W(b.pos.x + ux * d + sx * s, b.pos.y + uy * d + sy * s, b.pos.z + z);
+        return [
+          { from: at(15, 5, 1.3), look: head, to: at(11, 2.5, 1.0), dur: 2.8, fov: 40, fog: 0.016, cap: ['SUBJECT SEVEN', 'Break its armour. Then hit the back.'],
+            enter: () => this.audio.play('groan', { type: 'boss' }) },
+          { from: at(8, -2, 0.8), look0: () => head().add(new THREE.Vector3(0, -1.6, 0)), to: at(6.4, -1.2, 0.7), look1: head, dur: 2.6, fov0: 38, fov1: 33, roll0: 0.05, roll1: -0.03,
+            line: this.lastSay, enter: () => { this.audio.play('groan', { type: 'boss' }); this.audio.play('sting'); } },
+          handback(1.8),
+        ];
+      },
+      bosskill: () => {
+        const b = this.bossFall || { x: 76, y: -10, z: 6 };
+        const orbit = (a, r, z) => W(b.x + Math.cos(a) * r, b.y + Math.sin(a) * r, b.z + z);
+        const a0 = Math.atan2(P.pos.y - b.y, P.pos.x - b.x);
+        return [
+          { from: orbit(a0 + 0.6, 8.5, 3.4), to: orbit(a0 - 0.4, 6.5, 2.2), look: W(b.x, b.y, b.z + 1.0), dur: 3.6, fov: 44, track: true,
+            cap: ['SUBJECT SEVEN IS DOWN', 'The roof is quiet for the first time tonight.'], line: this.lastSay,
+            // Slow motion can leave the body mid-fall; let it finish falling before the camera arrives.
+            enter: () => { const z = this.boss; if (z?.dead && z.deadT < 0.6) z.update(0.6 - z.deadT, P, this.level, [], this); } },
+          { from: W(P.pos.x, P.pos.y, P.pos.z + 2.2), look0: W(P.pos.x + 30, P.pos.y + 6, P.pos.z + 3), to: W(P.pos.x - 1, P.pos.y - 0.5, P.pos.z + 2.4), look1: W(P.pos.x + 30, P.pos.y + 10, P.pos.z + 11), dur: 3.4, fov: 50, fog: 0.012, dof: 0,
+            line: "Bird's in the air. Hold that roof, it's coming in from the east." },
+          handback(1.6),
+        ];
+      },
+      liftoff: () => {
+        const h = this.heli; if (!h) return null;
+        const pad = h.g.position.clone();
+        const face = (pitch) => { const q = h.g.position; h.g.lookAt(2 * q.x - away.x, q.y, 2 * q.z - away.z); h.g.rotateX(-pitch); };
+        const lift = (u) => { h.g.position.set(pad.x, pad.y + u * u * 6, pad.z); face(u * 0.06); };
+        const away = W(125, -15, 30);
+        const climb = pad.clone().add(new THREE.Vector3(0, 6, 0));
+        const dawn0 = this.level.skyMat.uniforms.dawn.value;
+        const heli = () => h.g.position;
+        return [
+          { from: W(60, -13, 7.4), look: () => heli().clone().add(new THREE.Vector3(0, 1.4, 0)), to: W(61.5, -11.5, 8.8), dur: 3.0, fov: 42, track: true, fog: 0.015,
+            cap: ['WHEELS UP', 'The cure is on board.'], line: "That's the cure. You did it. Now get out of the dark.", tick: (u) => lift(u), skipTo: () => lift(1) },
+          { from: W(38, -40, 13), look: heli, to: W(43, -37, 16), dur: 4.2, fov0: 46, fov1: 36, track: true, fog: 0.008, dof: 0, line: '',
+            tick: (u) => { const k = u * u * (3 - 2 * u); h.g.position.lerpVectors(climb, away, k); face(0.06 + Math.sin(u * Math.PI) * 0.12); this.level.setDawn(dawn0 + (1 - dawn0) * u); } },
+        ];
+      },
+    };
+  }
+
+  // How far you can go from a point along a direction before hitting level geometry (stops short of it).
+  clearDist(x, y, z, dx, dy, dz, max) {
+    const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
+    const S = this.level.solids, m = 0.35;
+    for (let d = 0.3; d <= max; d += 0.2) {
+      const px = x + dx * d, py = y + dy * d, pz = z + dz * d;
+      for (const b of S) if (px > b.x0 - m && px < b.x1 + m && py > b.y0 - m && py < b.y1 + m && pz > b.z0 - m && pz < b.z1 + m) return Math.max(0.3, d - 0.4);
+    }
+    return max;
+  }
+
+  // While a cutscene plays, the world holds still but keeps its lights, sparks and fog alive.
+  cineTick(dt) {
+    const cut = this.hud.cut;
+    this.player.updateCamera(dt, 0);
+    if (!cut.engineActive) return;
+    this.fx.update(dt);
+    const P = this.player;
+    this.level.updateLights(dt, P.pos.x, P.pos.y, P.pos.z, this.time);
+    if (this.rotor) this.rotor.rotation.y += dt * 30;
+    const shot = cut.active.shots?.[cut.shotIx];
+    const want = shot?.fog ?? this.baseFog;
+    this.scene.fog.density += (want - this.scene.fog.density) * Math.min(1, dt * 6);
+    if (cut.t < 0.1) this.scene.fog.density = want;
+    const c = cut.camera;
+    this.followMoon(c.position.clone().add(new THREE.Vector3(0, 0, -15).applyQuaternion(c.quaternion)), dt);
+  }
+
+  // The moon's shadow map covers the area around whatever the camera is looking at.
+  followMoon(p) {
+    if (!this.moon.castShadow) return;
+    this.moon.target.position.set(Math.round(p.x), 0, Math.round(p.z));
+    this.moon.position.copy(this.moon.target.position).addScaledVector(this.level.moonDir, 120);
+    this.moon.target.updateMatrixWorld();
+  }
+
   makeHeli() {
     const g = new THREE.Group();
     const body = new THREE.MeshLambertMaterial({ color: 0x2f3a2c });
@@ -447,13 +611,15 @@ export class Game {
   update(rawDt) {
     if (this.paused || this.over) { if (this.over) this.player.updateCamera(rawDt, 0); return; }
     // Cutscene still on screen: the world waits.
-    if (this.hud.cut.playing) { for (const k in this.player.keys) this.player.keys[k] = false; this.player.mouse.left = false; return; }
+    if (this.hud.cut.playing) { for (const k in this.player.keys) this.player.keys[k] = false; this.player.mouse.left = false; this.cineTick(rawDt); return; }
+    if (this.scene.fog.density !== this.baseFog) this.scene.fog.density = this.baseFog;
+    this.followMoon(this.player.camera.position, rawDt);
     let dt = Math.min(rawDt, 0.05);
     const ts = this.timeScale(rawDt);
     this.slowNow = ts;
     dt *= ts;
     if (this.hitStopT > 0) { this.hitStopT -= rawDt; dt *= 0.08; }
-    if (this.winT > 0) { this.winT -= rawDt; if (this.winT <= 0) { this.finishWin(); return; } }
+    if (this.winT > 0) { this.winT -= rawDt; if (this.winT <= 0) { this.hud.cut.play('liftoff', () => this.finishWin()); return; } }
     this.time += dt;
     this.missionT += dt;
     this.clock -= dt;
