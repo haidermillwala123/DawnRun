@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dawn Run</title>
+  <meta name="description" content="Dawn Run: a co-op zombie shooter, now in the browser. Fight through the hospital and get the cure to the roof before sunrise." />
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="grain"></div>
+  <div id="vignette"></div>
+  <div id="lowhp"></div>
+  <div id="hurtflash"></div>
+  <div id="scope"><div class="lens"></div></div>
+
+  <div id="hud">
+    <div id="top">
+      <div id="clock">DAWN IN 15:00</div>
+      <div id="missionTitle"></div>
+      <div id="objBar"><div id="objFill"></div><span id="objLabel"></span></div>
+    </div>
+    <div id="vale"></div>
+    <div id="killfeed"></div>
+    <div id="alive"></div>
+    <div id="crosshair"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i></div>
+    <div id="dot"></div>
+    <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+    <div id="dmgdirs"></div>
+    <div id="flash"></div>
+    <div id="prompt"></div>
+    <div id="pinned">GRABBED. PRESS V</div>
+    <div id="progress"><span id="progressLabel"></span><div><div id="progressFill"></div></div></div>
+    <div id="reloadBar"><div id="reloadFill"></div></div>
+    <div id="waypoint"><div class="diamond"></div><span id="wpDist"></span></div>
+    <div id="bl">
+      <div id="heroName"></div>
+      <div id="hp"><div id="hpFill"></div><span id="hpText"></span></div>
+      <div id="revives"></div>
+      <div id="abilities">
+        <div id="ability" class="ab"><span id="abilityName"></span><b id="abilityCd"></b></div>
+        <div id="ult" class="ab"><div id="ultFill"></div><span id="ultName"></span><b id="ultCd"></b></div>
+      </div>
+      <div id="shove"></div>
+      <div id="cure"></div>
+    </div>
+    <div id="br">
+      <div id="weaponName"></div>
+      <div id="ammo"><span id="mag"></span><span id="reserve"></span></div>
+      <div id="slots"></div>
+    </div>
+  </div>
+
+  <div id="menu">
+    <div class="panel">
+      <h1>DAWN RUN</h1>
+      <p class="tag">The hospital fell at midnight. Get the cure to the roof before the sun comes up.</p>
+      <h2>Pick your hero</h2>
+      <div id="heroes"></div>
+      <h2>Difficulty</h2>
+      <div id="diffs"></div>
+      <button id="play">PLAY</button>
+      <div class="controls">
+        <div><b>WASD</b> move</div><div><b>Mouse</b> look</div><div><b>Left click</b> shoot</div><div><b>Right click</b> aim down sights</div>
+        <div><b>Shift</b> sprint</div><div><b>C / Ctrl</b> crouch</div><div><b>Space</b> jump</div><div><b>R</b> reload</div>
+        <div><b>1 2 3 / wheel</b> guns, knife</div><div><b>Q</b> ability</div><div><b>X</b> ultimate</div><div><b>V</b> shove</div>
+        <div><b>F</b> use, get up</div><div><b>E</b> take a gun</div><div><b>G</b> cure pulse</div><div><b>L</b> flashlight</div>
+        <div><b>Enter</b> leave a safe room</div><div><b>Esc</b> pause</div>
+      </div>
+      <p class="small">Best with headphones. Needs a mouse and keyboard.</p>
+    </div>
+  </div>
+
+  <div id="pause"><div class="panel"><h1>PAUSED</h1><p>Click to keep playing.</p><button id="quit">QUIT TO MENU</button></div></div>
+  <div id="endScreen"><div class="panel"><h1 id="endTitle"></h1><p id="endText"></p><div id="endStats"></div><button id="again">PLAY AGAIN</button></div></div>
+  <div id="loading">LOADING</div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

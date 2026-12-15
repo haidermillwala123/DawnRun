@@ -1,0 +1,554 @@
+// Missions, the sunrise clock, the spawn director and pickups (DawnRunGameMode.cpp), for one player.
+import * as THREE from 'three';
+import { Level, V, MARKERS } from './level.js';
+import { Fx } from './fx.js';
+import { Horde } from './zombies.js';
+import { Player } from './player.js';
+import { DIFFICULTY, WEAPONS, FIRST_FOUND_WEAPON, ZOMBIES } from './data.js';
+
+const SOLO_CAP = 0.6;      // the Unreal director was tuned for a squad of four
+const SOLO_INTERVAL = 1.3;
+
+const fmt = (s) => { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const pick = (a) => a[(Math.random() * a.length) | 0];
+
+export class Game {
+  constructor(renderer, audio, hud, { hero, difficulty }) {
+    this.renderer = renderer;
+    this.audio = audio;
+    this.hud = hud;
+    this.diff = DIFFICULTY[difficulty];
+    this.scene = new THREE.Scene();
+    this.scene.fog = new THREE.FogExp2(0x0b0f17, 0.032);
+    this.scene.add(new THREE.HemisphereLight(0x5a6a8c, 0x1a1612, 1.25));
+    this.ambient = new THREE.AmbientLight(0x3a4258, 0.7);
+    this.scene.add(this.ambient);
+    this.moon = new THREE.DirectionalLight(0x9db4ff, 0.6);
+    this.level = new Level(this.scene);
+    this.moon.position.copy(this.level.moonDir.clone().multiplyScalar(100));
+    this.scene.add(this.moon);
+    this.fx = new Fx(this.scene);
+    this.horde = new Horde(this.scene);
+    this.horde.bossHealthMult = this.diff.bossHealth * 0.55;
+    this.player = new Player(this, hero);
+    this.time = 0;
+    this.clock = this.diff.clock;
+    this.paused = false;
+    this.over = false;
+    this.trauma = 0;
+    this.hitStopT = 0;
+    this.stats = { kills: 0, heads: 0, shots: 0, start: 0 };
+    this.pickups = [];
+    this.pickupT = 0;
+    this.spawnT = 3;
+    this.missionT = 0;
+    this.interactHold = 0;
+    this.objects = [];
+    this.vale = [];
+    this.wireHorde();
+    this.versions = { m1: Math.random() < 0.5 ? 'A' : 'B', m2: Math.random() < 0.5 ? 'A' : 'B', m3: Math.random() < 0.5 ? 'A' : 'B', m4: Math.random() < 0.5 ? 'A' : 'B' };
+    this.startMission('M1');
+    this.refillPickups(true);
+  }
+
+  wireHorde() {
+    this.horde.on('death', (z, head) => {
+      this.stats.kills++;
+      if (head) this.stats.heads++;
+      this.audio.play('zdie', { pos: z.pos, type: z.type });
+      this.fx.pool(z.pos.x, z.pos.y, z.pos.z, 1 + z.scale * 0.5);
+      if (z === this.dorsey) {
+        this.dorsey = null;
+        this.spawnObject('keycard', z.pos.x, z.pos.y, z.pos.z);
+        this.say("Dorsey's down. Grab his keycard.");
+      }
+      if (z.type === 'boss') this.bossDead();
+    });
+    this.horde.on('scream', (z) => {
+      for (let i = 0; i < 5; i++) {
+        const a = Math.random() * Math.PI * 2, d = 8 + Math.random() * 6;
+        const x = z.pos.x + Math.cos(a) * d, y = z.pos.y + Math.sin(a) * d;
+        if (this.level.walkable(x, y, z.pos.z) && this.horde.count() < this.cap() + 5) this.horde.spawn('walker', x, y, z.pos.z);
+      }
+    });
+    this.horde.on('armor', () => { this.hud.flash('ARMOR BROKEN', 1.5); this.audio.play('objective'); this.say('Its armor is gone. Keep at it, and watch for its back.'); });
+    this.horde.on('phase', (z, p) => {
+      if (p === 2) this.say("It's calling the others! Watch the vents...");
+      if (p === 3) this.say('Its back is open! Every gun on that glowing spot, now!');
+    });
+    this.horde.on('summon', () => {
+      for (const [x, y] of [[63, 8], [63, -8], [76, 14], [76, -14]]) if (this.horde.count() < 40) this.horde.spawn(Math.random() < 0.3 ? 'runner' : 'walker', x + 1.2, y, 6);
+      this.fx.wave(70, 0, 6, 12, 0xff4422);
+    });
+  }
+
+  // ---------- Missions ----------
+  startMission(id) {
+    this.mission = id;
+    this.missionT = 0;
+    this.objective = null;
+    this.progress = 0;
+    this.holdTotal = 0;
+    this.clearObjects();
+    const v = this.versions;
+    const P = this.player;
+    switch (id) {
+      case 'M1':
+        if (v.m1 === 'A') {
+          const [x, y, yaw] = MARKERS.insert.Wreck;
+          P.spawnAt(x, y, yaw);
+          this.setMission('M1  HOLD THE CRASH SITE FOR 60 SECONDS', { pos: [-62, 0, 0], radius: 9, hold: 60 });
+          this.say("This is Dr. Vale. I hear you. Your bird went down in our yard. Hold there, they're coming to the noise.");
+        } else {
+          const [x, y, yaw] = MARKERS.insert[pick(['Street', 'CarPark', 'Lawn'])];
+          P.spawnAt(x, y, yaw);
+          this.setMission('M1  FIGHT TO THE HOSPITAL DOORS', { pos: [-37, 0, 0], radius: 4.5, reach: true });
+          this.say('This is Dr. Vale. I hear you. Get to the hospital, the west doors are open.');
+        }
+        for (let i = 0; i < 6; i++) this.spawnZombie();
+        break;
+      case 'M2':
+        if (v.m2 === 'A') {
+          const [x, y] = pick(MARKERS.keycard);
+          this.spawnObject('keycard', x, y, 0);
+          this.setMission("M2  FIND DORSEY'S KEYCARD", { pos: [x, y, 0], radius: 1.6, item: 'keycard' });
+          this.say('The lab keycard was on Dorsey, my security chief. He was in the offices when it started.');
+        } else {
+          const [x, y] = pick(MARKERS.keycard);
+          this.dorsey = this.horde.spawn('brute', x, y, 0);
+          this.dorsey.isDorsey = true;
+          this.setMission('M2  DORSEY TURNED. HE HAS THE KEYCARD.', { track: () => this.dorsey ? [this.dorsey.pos.x, this.dorsey.pos.y, this.dorsey.pos.z] : this.objects[0] ? this.objects[0].p : null, item: 'keycard' });
+          this.say("The lab keycard was on Dorsey, my security chief. He's one of them now. Big one. Shoot him in the back.");
+        }
+        break;
+      case 'SAFE1': this.safeRoom(MARKERS.safeDrops[0], 'M3'); break;
+      case 'M3':
+        this.lab = pick(MARKERS.labs);
+        if (v.m3 === 'A') {
+          this.setMission('M3  DEFEND LAB B3 FOR 90 SECONDS', { pos: [this.lab[0], this.lab[1], 0], radius: 6.5, hold: 90 });
+          this.say('The cure is synthesising in Lab B3. Keep them off it for ninety seconds.');
+        } else {
+          this.powerOff = true;
+          const sw = pick(MARKERS.power);
+          this.spawnObject('switch', sw[0], sw[1], 0);
+          this.setMission('M3  THE LAB HAS NO POWER. FIND THE SWITCH.', { pos: [sw[0], sw[1], 0], radius: 2, use: 3, label: 'RESTORING POWER' });
+          this.say("The lab has no power. There's a breaker in the north or south office wing. Hold it down.");
+        }
+        break;
+      case 'M4': {
+        this.spawnObject('cure', this.lab[0], this.lab[1], 0);
+        const blockStairs = v.m4 === 'A';
+        this.level.setBlocker(blockStairs ? 'stairs' : 'lift', true);
+        this.level.lift.halfway = false;
+        this.setMission('M4  GET THE CURE TO THE ROOF', { pos: [this.lab[0], this.lab[1], 0], radius: 1.8, item: 'cure' });
+        this.say(blockStairs ? 'The cure is ready. The stair door is caved in, take the service lift up.' : "The cure is ready. The lift's door is jammed, take the outside stairs up.");
+        break;
+      }
+      case 'SAFE2': this.safeRoom(MARKERS.safeDrops[2], 'M5'); break;
+      case 'M5': {
+        const [x, y, z] = MARKERS.bossSpawn;
+        this.boss = this.horde.spawn('boss', x, y, z);
+        this.setMission('M5  KILL SUBJECT SEVEN', { track: () => this.boss && !this.boss.dead ? [this.boss.pos.x, this.boss.pos.y, this.boss.pos.z] : null, boss: true });
+        this.say("Something huge is on the roof... that's Subject Seven. Break its armor, then hit the back!");
+        this.audio.play('groan', { pos: this.boss.pos, type: 'boss' });
+        break;
+      }
+      case 'ESCAPE':
+        this.setMission('ESCAPE  GET TO THE HELIPAD', { pos: [72, 0, 6], radius: 5, reach: true, needHeli: true });
+        this.say('Bird is two minutes out... no, less. Get on that pad!');
+        this.heli = this.makeHeli();
+        break;
+    }
+    this.audio.play('objective');
+  }
+
+  setMission(title, obj) {
+    this.objective = obj;
+    this.hud.mission(title);
+  }
+
+  advance() {
+    const order = ['M1', 'M2', 'SAFE1', 'M3', 'M4', 'SAFE2', 'M5', 'ESCAPE'];
+    const i = order.indexOf(this.mission);
+    this.startMission(order[i + 1]);
+  }
+
+  safeRoom(drop, next) {
+    this.safeNext = next;
+    this.safeT = 25;
+    this.spawnObject('crate', drop[0], drop[1], drop[2]);
+    this.setMission('SAFE ROOM  RESUPPLY. MOVING ON IN 25 S (ENTER TO GO NOW)', { pos: drop, radius: 2 });
+    this.say(next === 'M3' ? "You've got the card. Catch your breath, there's a supply drop by you." : 'You made the roof. Reload. Something up there is waking up.');
+  }
+
+  bossDead() {
+    this.say("It's down! Subject Seven is down! I'm calling the bird.");
+    this.hud.flash('SUBJECT SEVEN IS DOWN', 3);
+    this.shake(0.8);
+    this.hitStop(0.15);
+    setTimeout(() => { if (!this.over) this.startMission('ESCAPE'); }, 2500);
+  }
+
+  win() {
+    if (this.over) return;
+    this.over = true;
+    this.audio.play('objective');
+    this.hud.end(true, `Wheels up with ${fmt(this.clock)} of dark to spare.`, this.endStats());
+  }
+
+  lose(text) {
+    if (this.over) return;
+    if (this.player.carrying && text === 'The whole squad went down.') text = 'The cure cooler cracked open on the floor. Clean slate.';
+    this.over = true;
+    this.audio.play('fail');
+    this.hud.end(false, text, this.endStats());
+  }
+
+  endStats() {
+    const missions = { M1: 1, M2: 2, SAFE1: 2, M3: 3, M4: 4, SAFE2: 4, M5: 5, ESCAPE: 5 };
+    return { kills: this.stats.kills, heads: this.stats.heads, time: fmt(this.time), mission: missions[this.mission], hero: this.player.hero.name, diff: this.diff.name };
+  }
+
+  say(text) {
+    this.hud.vale(text);
+    this.audio.play('radio', { dur: Math.min(5, 1 + text.length * 0.045) });
+  }
+
+  // ---------- Objects in the world ----------
+  spawnObject(kind, x, y, z) {
+    const g = new THREE.Group();
+    const add = (geo, color, basic = false, pos = [0, 0, 0]) => { const m = new THREE.Mesh(geo, basic ? new THREE.MeshBasicMaterial({ color }) : new THREE.MeshLambertMaterial({ color })); m.position.set(...pos); g.add(m); return m; };
+    if (kind === 'keycard') { add(new THREE.BoxGeometry(0.22, 0.02, 0.32), 0xe0e8f0, true, [0, 0.9, 0]); add(new THREE.BoxGeometry(0.2, 0.025, 0.06), 0x2266ff, true, [0, 0.9, -0.08]); }
+    if (kind === 'switch') { add(new THREE.BoxGeometry(0.8, 1.2, 0.25), 0x50565c, false, [0, 1.3, 0]); this.switchLight = add(new THREE.BoxGeometry(0.15, 0.15, 0.1), 0xff2200, true, [0, 1.6, 0.15]); }
+    if (kind === 'cure') { add(new THREE.BoxGeometry(0.5, 0.4, 0.35), 0xdde4ea, false, [0, 1.1, 0]); add(new THREE.BoxGeometry(0.52, 0.06, 0.37), 0x22ffaa, true, [0, 1.2, 0]); }
+    if (kind === 'crate') { add(new THREE.BoxGeometry(1.2, 0.7, 0.8), 0x3d4f3a, false, [0, 0.35, 0]); add(new THREE.BoxGeometry(1.22, 0.08, 0.82), 0xffcc33, true, [0, 0.55, 0]); }
+    const glow = new THREE.PointLight(kind === 'cure' ? 0x22ffaa : kind === 'switch' ? 0xff4400 : 0x88aaff, 6, 5, 1.5);
+    glow.position.y = 1.2;
+    g.add(glow);
+    g.position.copy(V(x, y, z));
+    this.scene.add(g);
+    const o = { kind, p: [x, y, z], g };
+    this.objects.push(o);
+    return o;
+  }
+
+  clearObjects() {
+    for (const o of this.objects) this.scene.remove(o.g);
+    this.objects = [];
+  }
+
+  // ---------- Pickups ----------
+  refillPickups(first = false) {
+    for (const [x, y, z] of MARKERS.pickups) {
+      if (this.pickups.some((p) => p.x === x && p.y === y)) continue;
+      if (Math.random() > (first ? 0.75 : 0.6)) continue;
+      const r = Math.random();
+      const kind = r < 0.15 ? 'gun' : r < 0.66 ? 'ammo' : 'medkit';
+      this.addPickup(kind, x, y, z);
+    }
+  }
+
+  addPickup(kind, x, y, z, gun) {
+    const g = new THREE.Group();
+    if (kind === 'ammo') {
+      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.3, 0.35), new THREE.MeshLambertMaterial({ color: 0x3f5a2e })));
+      const s = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.06, 0.36), new THREE.MeshBasicMaterial({ color: 0xffc23a })); s.position.y = 0.08; g.add(s);
+    } else if (kind === 'medkit') {
+      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.3, 0.35), new THREE.MeshLambertMaterial({ color: 0xe8e8e8 })));
+      const c1 = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.31, 0.2), new THREE.MeshBasicMaterial({ color: 0xff2a2a })); g.add(c1);
+      const c2 = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.31, 0.06), new THREE.MeshBasicMaterial({ color: 0xff2a2a })); g.add(c2);
+    } else {
+      gun = gun ?? FIRST_FOUND_WEAPON + ((Math.random() * 4) | 0);
+      const m = this.player.vm.guns[gun].clone();
+      m.visible = true;
+      m.traverse((c) => { if (c.isSprite || c.isMesh && c.material.blending === THREE.AdditiveBlending) c.visible = false; });
+      m.scale.setScalar(1.6);
+      g.add(m);
+    }
+    const halo = new THREE.PointLight(kind === 'gun' ? WEAPONS[gun].color : kind === 'ammo' ? 0xffc23a : 0xff5555, 3, 3.5, 1.5);
+    halo.position.y = 0.5;
+    g.add(halo);
+    g.position.copy(V(x, y, z + 0.45));
+    this.scene.add(g);
+    this.pickups.push({ kind, x, y, z, g, gun });
+  }
+
+  tryPickup() {
+    const P = this.player;
+    for (const p of this.pickups) {
+      if (p.kind !== 'gun') continue;
+      if (Math.hypot(p.x - P.pos.x, p.y - P.pos.y) > 1.8 || Math.abs(p.z - P.pos.z) > 1.5) continue;
+      const old = P.slots[1].w;
+      P.slots[1] = { w: p.gun, mag: WEAPONS[p.gun].mag, reserve: WEAPONS[p.gun].reserve };
+      this.removePickup(p);
+      this.addPickup('gun', p.x, p.y, p.z, old);
+      P.slot = -1;
+      P.select(1);
+      this.audio.play('pickup');
+      this.hud.flash(`PICKED UP ${WEAPONS[p.gun].name}`, 1.2);
+      return;
+    }
+  }
+
+  removePickup(p) { this.scene.remove(p.g); this.pickups.splice(this.pickups.indexOf(p), 1); }
+
+  updatePickups(dt) {
+    const P = this.player;
+    this.pickupT += dt;
+    if (this.pickupT > 45) { this.pickupT = 0; this.refillPickups(); }
+    let prompt = null;
+    for (const p of [...this.pickups]) {
+      p.g.rotation.y += dt * 1.2;
+      p.g.position.y = p.z + 0.45 + Math.sin(this.time * 2 + p.x) * 0.06;
+      const d = Math.hypot(p.x - P.pos.x, p.y - P.pos.y);
+      if (d > 1.6 || Math.abs(p.z - P.pos.z) > 1.5 || P.downed) continue;
+      if (p.kind === 'ammo') {
+        let took = false;
+        for (const s of P.slots) { const max = WEAPONS[s.w].reserve; if (s.reserve < max) { s.reserve = Math.min(max, s.reserve + Math.ceil(max * 0.5)); took = true; } }
+        if (took) { this.removePickup(p); this.audio.play('pickup'); this.hud.flash('AMMO', 0.8); }
+      } else if (p.kind === 'medkit') {
+        if (P.health < 100) { P.heal += 50; this.removePickup(p); this.audio.play('pickup'); this.hud.flash('+50 HEALTH', 0.8); }
+      } else prompt = `E  TAKE ${WEAPONS[p.gun].name}`;
+    }
+    return prompt;
+  }
+
+  // ---------- Director ----------
+  cap() { return Math.round(30 * this.diff.capScale * SOLO_CAP); }
+
+  spawnInterval() {
+    const m = this.mission;
+    let iv;
+    if (m === 'M1' && this.versions.m1 === 'A') iv = 2.6;
+    else if (m === 'M3') iv = this.versions.m3 === 'B' && this.powerOff ? 2.2 : 1.1;
+    else if (m === 'M4') iv = 1.6;
+    else if (m === 'M5') iv = 5;
+    else if (m === 'ESCAPE') iv = 1.4;
+    else iv = 4 - Math.min(1, this.time / 240) * 1.6;
+    if (this.player.downed) iv *= 1.6;
+    else if (this.player.health > 75) iv *= 0.7;
+    return iv * SOLO_INTERVAL;
+  }
+
+  rollType() {
+    const t = this.time, hard = this.diff.name === 'HARD';
+    const n = (type) => this.horde.list.filter((z) => !z.dead && z.type === type).length;
+    if (t > 90 && Math.random() < 0.07 && n('grabber') < (hard ? 2 : 1)) return 'grabber';
+    const w = { walker: 1, runner: t > 30 ? 0.35 : 0, screamer: t > 45 ? 0.12 : 0, brute: t > 120 && n('brute') - (this.dorsey ? 1 : 0) < (hard ? 2 : 1) ? 0.03 : 0 };
+    let sum = 0;
+    for (const k in w) sum += w[k];
+    let r = Math.random() * sum;
+    for (const k in w) { r -= w[k]; if (r <= 0) return k; }
+    return 'walker';
+  }
+
+  spawnZombie(type) {
+    const P = this.player;
+    const candidates = MARKERS.zombieSpawns.filter(([x, y, z]) => {
+      const d = Math.hypot(x - P.pos.x, y - P.pos.y);
+      return d > 12 && d < 45 && Math.abs(z - P.pos.z) < 3.5;
+    });
+    if (!candidates.length) return null;
+    // Prefer spots the player can't see.
+    const e = P.eye();
+    const hidden = candidates.filter(([x, y, z]) => {
+      const dx = x - e.x, dy = y - e.y, dz = z + 1 - e.z, d = Math.hypot(dx, dy, dz);
+      return this.level.raycast(e, { x: dx / d, y: dy / d, z: dz / d }, d) < d - 0.5;
+    });
+    const [x, y, z] = pick(hidden.length ? hidden : candidates);
+    return this.horde.spawn(type || this.rollType(), x + (Math.random() - 0.5) * 2, y + (Math.random() - 0.5) * 2, z);
+  }
+
+  // ---------- Combat helpers ----------
+  explode(p, radius, damage, big = 1) {
+    this.fx.explosion(V(p.x, p.y, p.z + 0.3), radius);
+    this.audio.play('explosion', { pos: p, big });
+    const d = Math.hypot(p.x - this.player.pos.x, p.y - this.player.pos.y);
+    this.shake(Math.max(0, 0.9 - d / 30) * big);
+    let killed = 0;
+    for (const z of this.horde.list) {
+      if (z.dead) continue;
+      const zd = Math.hypot(z.pos.x - p.x, z.pos.y - p.y, (z.pos.z - p.z) * 0.5);
+      if (zd > radius + z.radius) continue;
+      const wasHealth = z.health;
+      z.hurt(damage * (1 - 0.5 * Math.min(1, zd / radius)), { kind: 'explosion', from: p });
+      if (!z.dead && z.type !== 'boss') { z.vel.x += (z.pos.x - p.x) / (zd || 1) * 6; z.vel.y += (z.pos.y - p.y) / (zd || 1) * 6; z.stun = Math.max(z.stun, 0.6); }
+      if (z.dead && wasHealth > 0) { killed++; this.player.onKill(z, false); }
+    }
+    if (killed) this.hud.hitmarker('kill');
+    this.fx.decal(p.x, p.y, p.z, radius * 0.6);
+    if (killed >= 3) this.hitStop(0.06);
+  }
+
+  shake(a) { this.trauma = Math.min(1, this.trauma + a); }
+  shakeOffset() {
+    const t = this.trauma * this.trauma, s = this.time * 30;
+    const n = (k) => Math.sin(s * 1.3 + k) * 0.6 + Math.sin(s * 2.7 + k * 3) * 0.4;
+    return { x: 0.035 * t * n(1), y: 0.035 * t * n(7), z: 0.04 * t * n(13) };
+  }
+  hitStop(d) { this.hitStopT = Math.max(this.hitStopT, d); }
+  noise() {}
+
+  makeHeli() {
+    const g = new THREE.Group();
+    const body = new THREE.MeshLambertMaterial({ color: 0x2f3a2c });
+    const b = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2, 5), body); b.position.y = 1.4; g.add(b);
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 5), body); tail.position.set(0, 1.9, 4.5); g.add(tail);
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.2, 1.2), new THREE.MeshLambertMaterial({ color: 0x0d1820 })); glass.position.set(0, 1.6, -2.6); g.add(glass);
+    this.rotor = new THREE.Mesh(new THREE.BoxGeometry(11, 0.06, 0.35), new THREE.MeshLambertMaterial({ color: 0x111111 })); this.rotor.position.y = 2.6; g.add(this.rotor);
+    for (const x of [-1, 1]) { const s = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 3.5), body); s.position.set(x, 0.1, 0); g.add(s); }
+    const lamp = new THREE.SpotLight(0xffffff, 300, 60, 0.4, 0.6, 1); lamp.position.set(0, 0.5, -2); lamp.target.position.set(0, -10, -4); g.add(lamp); g.add(lamp.target);
+    const beacon = new THREE.PointLight(0xff2222, 20, 15); beacon.position.y = 2.2; g.add(beacon);
+    g.position.copy(V(150, 40, 45));
+    this.scene.add(g);
+    return { g, t: 0, landed: false };
+  }
+
+  // ---------- Frame ----------
+  update(rawDt) {
+    if (this.paused || this.over) { if (this.over) this.player.updateCamera(rawDt, 0); return; }
+    let dt = Math.min(rawDt, 0.05);
+    if (this.hitStopT > 0) { this.hitStopT -= rawDt; dt *= 0.08; }
+    this.time += dt;
+    this.missionT += dt;
+    this.clock -= dt;
+    if (this.clock <= 0) { this.lose('The sun came up. Nobody walks out of here now.'); return; }
+    this.trauma = Math.max(0, this.trauma - dt * 1.6);
+    const P = this.player;
+    this.level.setDawn(1 - Math.min(1, this.clock / (this.diff.clock * 0.55)));
+    const half = this.level.updateLift(dt, [P.pos]);
+    if (half && this.mission === 'M4') {
+      for (let i = 0; i < 4; i++) this.horde.spawn(i % 2 ? 'runner' : 'walker', 43 + (i % 2) * 1.5, 14 + (i >> 1) * 1.5, this.level.lift.z + 2.2);
+      this.say('Something is in the shaft! On the hatch!');
+      this.shake(0.3);
+    }
+    if (this.level.lift.dz && Math.abs(P.pos.x - 44) < 2 && Math.abs(P.pos.y - 15) < 2 && Math.abs(P.pos.z - (this.level.lift.z - this.level.lift.dz)) < 0.3) P.pos.z = this.level.lift.z;
+    P.update(dt);
+    this.level.updateFlow(P.pos.x, P.pos.y, P.pos.z);
+    this.horde.update(dt, P, this.level, this);
+    this.fx.update(dt);
+    this.level.updateLights(dt, P.pos.x, P.pos.y, P.pos.z, this.time);
+    this.audio.setIndoorHum(this.mission !== 'M3' || !this.powerOff);
+
+    // Director
+    if (!this.mission.startsWith('SAFE')) {
+      this.spawnT -= dt;
+      if (this.spawnT <= 0) {
+        this.spawnT = this.spawnInterval();
+        if (this.horde.count() < this.cap() + (this.boss && !this.boss.dead ? 1 : 0)) this.spawnZombie();
+      }
+    }
+    let prompt = this.updatePickups(dt);
+    prompt = this.updateObjective(dt) || prompt;
+    if (P.downed) prompt = `HOLD F TO GET UP  ${Math.ceil(P.bleed)}s`;
+    this.hud.prompt(prompt);
+    this.hud.timer(fmt(this.clock), this.clock < 120);
+    for (const o of this.objects) o.g.rotation.y += dt;
+    if (this.heli) this.updateHeli(dt);
+  }
+
+  updateObjective(dt) {
+    const P = this.player, o = this.objective;
+    if (!o) return null;
+    let target = o.track ? o.track() : o.pos;
+    this.hud.waypoint(target, this);
+    let prompt = null;
+    const near = (t, r) => t && Math.hypot(t[0] - P.pos.x, t[1] - P.pos.y) < r && Math.abs((t[2] || 0) - P.pos.z) < 2.5;
+    const m = this.mission;
+    if (m.startsWith('SAFE')) {
+      this.safeT -= dt;
+      const crate = this.objects.find((x) => x.kind === 'crate');
+      if (crate && near(crate.p, 2.2)) {
+        for (const s of P.slots) s.reserve = WEAPONS[s.w].reserve;
+        P.heal += 100 - P.health;
+        this.scene.remove(crate.g); this.objects.splice(this.objects.indexOf(crate), 1);
+        this.audio.play('pickup'); this.hud.flash('RESUPPLIED: FULL AMMO AND HEALTH', 1.5);
+      }
+      this.hud.mission(`SAFE ROOM  RESUPPLY. MOVING ON IN ${Math.ceil(this.safeT)} S (ENTER TO GO NOW)`);
+      if (this.safeT <= 0 || P.keys.Enter) { P.keys.Enter = false; this.startMission(this.safeNext); }
+      return null;
+    }
+    if (o.hold) {
+      const inside = near(o.pos, o.radius);
+      if (inside) this.progress += dt;
+      this.hud.objectiveBar(this.progress / o.hold, inside ? `${Math.ceil(o.hold - this.progress)} S` : 'GET BACK IN THE ZONE');
+      if (this.progress >= o.hold) {
+        this.hud.objectiveBar(null);
+        if (m === 'M1') { this.setMission('M1  GET INSIDE THE HOSPITAL', { pos: [-37, 0, 0], radius: 4.5, reach: true }); this.say('Good. Now inside, west doors.'); this.audio.play('objective'); }
+        else this.advance();
+      }
+      this.zoneRing(o.pos, o.radius);
+      return null;
+    }
+    this.zoneRing(null);
+    if (o.reach && near(o.pos, o.radius)) {
+      if (o.needHeli) { if (this.heli?.landed) this.win(); else prompt = 'WAIT FOR THE BIRD'; }
+      else this.advance();
+      return prompt;
+    }
+    if (o.item) {
+      const it = this.objects.find((x) => x.kind === o.item);
+      if (it && near(it.p, 1.8)) {
+        prompt = `F  TAKE ${o.item === 'cure' ? 'THE CURE' : 'THE KEYCARD'}`;
+        if (P.keys.KeyF || P.keys.KeyE) {
+          this.scene.remove(it.g); this.objects.splice(this.objects.indexOf(it), 1);
+          this.audio.play('pickup');
+          if (o.item === 'keycard') { this.hud.flash('KEYCARD', 1.2); this.advance(); }
+          else {
+            P.carrying = true;
+            this.hud.flash('YOU HAVE THE CURE. G FOR A CURE PULSE', 2.5);
+            this.setMission('M4  GET THE CURE TO THE ROOF', { pos: MARKERS.roofGoal, radius: 6.5, reach: true, deliver: true });
+          }
+        }
+      }
+      return prompt;
+    }
+    if (o.deliver && near(o.pos, o.radius)) { P.carrying = false; this.advance(); return null; }
+    if (o.use) {
+      if (near(o.pos, o.radius)) {
+        if (P.keys.KeyF) {
+          this.interactHold += dt;
+          this.hud.progress(o.label, this.interactHold / o.use);
+          if (this.interactHold >= o.use) {
+            this.interactHold = 0; this.hud.progress(null);
+            this.powerOff = false;
+            if (this.switchLight) this.switchLight.material.color.setHex(0x22ff55);
+            this.say('Power is back! Get to the lab, sixty seconds.');
+            this.setMission('M3  DEFEND LAB B3 FOR 60 SECONDS', { pos: [this.lab[0], this.lab[1], 0], radius: 6.5, hold: 60 });
+            this.audio.play('objective');
+          }
+        } else { if (this.interactHold > 0) this.hud.progress(null); this.interactHold = 0; prompt = `HOLD F  ${o.label === 'RESTORING POWER' ? 'TURN THE POWER ON' : 'USE'}`; }
+      }
+    }
+    return prompt;
+  }
+
+  zoneRing(pos, radius) {
+    if (!pos) { if (this.ringMesh) this.ringMesh.visible = false; return; }
+    if (!this.ringMesh) {
+      this.ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.96, 1, 64), new THREE.MeshBasicMaterial({ color: 0x66ccff, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+      this.ringMesh.rotation.x = -Math.PI / 2;
+      this.scene.add(this.ringMesh);
+    }
+    this.ringMesh.visible = true;
+    this.ringMesh.position.copy(V(pos[0], pos[1], (pos[2] || 0) + 0.05));
+    this.ringMesh.scale.setScalar(radius);
+    this.ringMesh.material.opacity = 0.35 + 0.15 * Math.sin(this.time * 4);
+  }
+
+  updateHeli(dt) {
+    const h = this.heli;
+    h.t += dt;
+    this.rotor.rotation.y += dt * 30;
+    const target = V(72, 0, 6.1);
+    const start = V(150, 40, 45);
+    const k = Math.min(1, h.t / 18);
+    const e = 1 - Math.pow(1 - k, 3);
+    h.g.position.lerpVectors(start, target, e);
+    h.g.position.y += (1 - e) * 10 * Math.sin(k * Math.PI);
+    h.g.lookAt(target.x - 10, h.g.position.y, target.z);
+    if (k >= 1 && !h.landed) { h.landed = true; this.hud.flash('THE BIRD IS DOWN. GET ON!', 2); }
+    h.rotorT = (h.rotorT || 0) - dt;
+    if (h.rotorT <= 0) { h.rotorT = 0.72; this.audio.play('rotor', { pos: { x: -h.g.position.z * 0 + h.g.position.x, y: -h.g.position.z } }); }
+  }
+}
