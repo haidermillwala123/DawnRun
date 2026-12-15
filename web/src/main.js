@@ -6,7 +6,15 @@ import { HEROES, WEAPONS, DIFFICULTY } from './data.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+} catch (e) {
+  const l = $('loading');
+  l.style.cssText += ';letter-spacing:1px;text-align:center;padding:24px;line-height:1.6';
+  l.textContent = 'Dawn Run needs WebGL, and this browser has it switched off. Try Chrome, Edge or Firefox on a computer with hardware acceleration turned on.';
+  throw e;
+}
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
