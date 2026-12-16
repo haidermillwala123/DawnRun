@@ -10,6 +10,24 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
 
+// Safety net before bloom: one bad pixel (NaN or infinity) from any shader gets smeared by the
+// bloom blur into large black squares on some GPUs, Macs especially. Replace those with black
+// and cap extreme brightness so nothing can blow up.
+const CleanShader = {
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D tDiffuse; varying vec2 vUv;
+    void main() {
+      vec4 c = texture2D(tDiffuse, vUv);
+      bvec3 bad = bvec3(isnan(c.r) || isinf(c.r), isnan(c.g) || isinf(c.g), isnan(c.b) || isinf(c.b));
+      if (any(bad) || !(c.r + c.g + c.b > -1.0)) c.rgb = vec3(0.0);
+      gl_FragColor = vec4(clamp(c.rgb, 0.0, 48.0), 1.0);
+    }`,
+};
+
 const GradeShader = {
   uniforms: { tDiffuse: { value: null }, uFringe: { value: 0.0016 }, uHurt: { value: 0 }, uSlow: { value: 0 }, uCine: { value: 0 } },
   vertexShader: /* glsl */`
@@ -56,8 +74,10 @@ export class Post {
     this.gun.clearDepth = true;
     this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.55, 0.45, 0.92);
     this.grade = new ShaderPass(GradeShader);
+    this.clean = new ShaderPass(CleanShader);
     this.composer.addPass(this.world);
     this.composer.addPass(this.gun);
+    this.composer.addPass(this.clean);
     this.composer.addPass(this.bloom);
     this.composer.addPass(this.grade);
     this.composer.addPass(new OutputPass());
@@ -90,7 +110,7 @@ export class Post {
     if (!on) { if (this.bokeh) this.bokeh.enabled = false; return; }
     if (!this.bokeh) {
       this.bokeh = new BokehPass(scene, camera, { focus: 10, aperture: 0.0025, maxblur: 0.006 });
-      this.composer.insertPass(this.bokeh, this.composer.passes.indexOf(this.bloom));
+      this.composer.insertPass(this.bokeh, this.composer.passes.indexOf(this.clean));
     }
     const b = this.bokeh;
     b.enabled = true;

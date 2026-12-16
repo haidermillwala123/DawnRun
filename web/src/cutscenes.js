@@ -68,7 +68,8 @@ export class Cutscenes {
   next() {
     const s = this.active = this.queue.shift() || null;
     document.body.classList.toggle('cine', !!s?.engine);
-    if (!s) { this.el.classList.remove('on', 'engine'); return; }
+    if (!s) { this.hide(); return; }
+    clearTimeout(this.hideT);
     this.start = performance.now();
     this.lastT = 0;
     this.shotIx = -1;
@@ -182,5 +183,15 @@ export class Cutscenes {
     this.next();
   }
 
-  clear() { this.queue = []; this.active = null; this.el.classList.remove('on', 'engine', 'open'); document.body.classList.remove('cine'); }
+  // Fade the overlay out first and only then drop the in-engine look; dropping it at once
+  // turned the overlay solid black for the length of the fade.
+  hide() {
+    this.el.classList.remove('on', 'open');
+    this.fade.style.opacity = '0';
+    this.setSub('');
+    clearTimeout(this.hideT);
+    this.hideT = setTimeout(() => { if (!this.active) this.el.classList.remove('engine'); }, 450);
+  }
+
+  clear() { this.queue = []; this.active = null; this.hide(); document.body.classList.remove('cine'); }
 }

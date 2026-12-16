@@ -804,8 +804,10 @@ export class Level {
       varying float vH; varying vec3 vN; varying vec3 vV;
       #include <fog_pars_fragment>
       void main() {
-        float edge = pow(abs(dot(vN, vV)), 2.2);
-        float a = uK * pow(vH, 1.6) * edge;
+        // Clamp before pow: interpolation can push vH a hair below zero at the cone's rim, and
+        // pow() of a negative number is NaN on Apple GPUs, which bloom spreads into black squares.
+        float edge = pow(clamp(abs(dot(vN, vV)), 0.0, 1.0), 2.2);
+        float a = max(uK, 0.0) * pow(clamp(vH, 0.0, 1.0), 1.6) * edge;
         gl_FragColor = vec4(uColor * a, 1.0);
         #include <fog_fragment>
       }`;

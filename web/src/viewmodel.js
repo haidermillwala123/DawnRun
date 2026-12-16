@@ -5,13 +5,59 @@ import { envMap, modelParts, AXIS_GUN } from './assets.js';
 import { WEAPONS } from './data.js';
 import { radialTexture } from './textures.js';
 
-const metal = new THREE.MeshStandardMaterial({ color: 0x3a4047, roughness: 0.38, metalness: 0.85 });
-const dark = new THREE.MeshStandardMaterial({ color: 0x24282d, roughness: 0.55, metalness: 0.6 });
+const metal = new THREE.MeshStandardMaterial({ color: 0x3d434a, roughness: 0.38, metalness: 0.85 });
+const dark = new THREE.MeshStandardMaterial({ color: 0x363b41, roughness: 0.55, metalness: 0.6 });
 const grip = new THREE.MeshStandardMaterial({ color: 0x3b352e, roughness: 0.85, metalness: 0 });
 const wood = new THREE.MeshStandardMaterial({ color: 0x5a3a22, roughness: 0.6, metalness: 0 });
 const steel = new THREE.MeshStandardMaterial({ color: 0x8b9298, roughness: 0.25, metalness: 1 });
 const skin = new THREE.MeshStandardMaterial({ color: 0x8a6a55, roughness: 0.6, metalness: 0 });
-const glove = new THREE.MeshStandardMaterial({ color: 0x1e2126, roughness: 0.8, metalness: 0 });
+const glove = new THREE.MeshStandardMaterial({ color: 0x3b332c, roughness: 0.78, metalness: 0 });
+const sleeve = new THREE.MeshStandardMaterial({ color: 0x353b2c, roughness: 0.92, metalness: 0 });
+const cuff = new THREE.MeshStandardMaterial({ color: 0x353b2e, roughness: 0.95, metalness: 0 });
+
+// Rounded arms and gloved hands (they used to be plain boxes, which read as black blocks).
+// A forearm runs from the hand back toward the camera; `ang` turns it about the vertical axis.
+function capsule(parent, mat, r, len, x, y, z, rx = Math.PI / 2, ry = 0, rz = 0) {
+  const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 12), mat);
+  m.position.set(x, y, z);
+  m.rotation.set(rx, ry, rz, 'YXZ');
+  parent.add(m);
+  return m;
+}
+function hand(parent, x, y, z, { grip = true, left = false } = {}) {
+  const h = new THREE.Group();
+  h.position.set(x, y, z);
+  parent.add(h);
+  // Palm wrapped round the grip or under the handguard.
+  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.036, 14, 10), glove);
+  palm.scale.set(1.0, 1.15, 1.35);
+  h.add(palm);
+  // Fingers curl over the far side; knuckles show as small bumps.
+  const side = left ? -1 : 1;
+  for (let f = 0; f < 4; f++) {
+    const fz = -0.03 + f * 0.02;
+    capsule(h, glove, 0.0105, 0.03, -side * 0.03, grip ? -0.005 : 0.022, fz, 0, 0, grip ? 0.3 * side : 1.25 * side);
+  }
+  capsule(h, glove, 0.012, 0.035, side * 0.028, 0.02, -0.035, Math.PI / 2 - 0.4, 0.3 * side, 0);
+  return h;
+}
+function forearm(parent, x, y, z, ang, len = 0.34) {
+  const a = new THREE.Group();
+  a.position.set(x, y, z);
+  a.rotation.y = ang;
+  parent.add(a);
+  capsule(a, cuff, 0.034, 0.03, 0, 0, 0.04);
+  const s = capsule(a, sleeve, 0.04, len, 0, 0, 0.06 + len / 2);
+  s.scale.set(1, 1, 1.05);
+  return a;
+}
+function arms(g, gripZ, supportZ, supportY = -0.02) {
+  hand(g, 0.0, -0.07, gripZ + 0.0);
+  const support = hand(g, -0.01, supportY - 0.015, supportZ, { grip: false, left: true });
+  forearm(g, 0.03, -0.1, gripZ + 0.04, -0.2);
+  forearm(g, -0.05, supportY - 0.05, supportZ + 0.04, 0.5, 0.38);
+  return support;
+}
 
 function part(parent, mat, w, h, d, x, y, z) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -31,9 +77,9 @@ function barrel(parent, mat, r, len, x, y, z) {
 // The Unreal project's gun meshes (SM_Gun_*), by weapon slot, and their separate magazines.
 const GUN_MODEL = ['SM_Gun_Rifle', 'SM_Gun_SMG', 'SM_Gun_Shotgun', 'SM_Gun_Marksman', 'SM_Gun_LMG', 'SM_Gun_Magnum', 'SM_Gun_AutoShotgun', 'SM_Gun_Sniper', 'SM_Gun_Pistol'];
 const MAG_MODEL = ['SM_Mag_Rifle', 'SM_Mag_SMG', null, null, 'SM_Mag_LMG', null, 'SM_Mag_AutoShotgun', null, 'SM_Mag_SMG'];
-const gunMetal = new THREE.MeshStandardMaterial({ color: 0x2a2e33, roughness: 0.42, metalness: 0.9 });
-const polymer = new THREE.MeshStandardMaterial({ color: 0x2b2b28, roughness: 0.75, metalness: 0.05 });
-const magMat = new THREE.MeshStandardMaterial({ color: 0x1b1d20, roughness: 0.5, metalness: 0.7 });
+const gunMetal = new THREE.MeshStandardMaterial({ color: 0x3d434a, roughness: 0.38, metalness: 0.75 });
+const polymer = new THREE.MeshStandardMaterial({ color: 0x3a3833, roughness: 0.7, metalness: 0.05 });
+const magMat = new THREE.MeshStandardMaterial({ color: 0x35393e, roughness: 0.45, metalness: 0.7 });
 
 function modelGun(i, accent) {
   const parts = modelParts(GUN_MODEL[i], AXIS_GUN);
@@ -55,10 +101,7 @@ function modelGun(i, accent) {
     if (i === 4) magMesh.position.set(0, 0, -0.08); else magMesh.position.set(0, 0.03, -0.11);
     g.add(magMesh);
   }
-  part(g, glove, 0.07, 0.07, 0.09, 0.0, -0.06, 0.0);
-  const support = part(g, glove, 0.075, 0.06, 0.1, -0.01, -0.02, muzzle.z * 0.5);
-  part(g, skin, 0.06, 0.06, 0.3, 0.04, -0.1, 0.18).rotation.y = -0.2;
-  part(g, skin, 0.06, 0.06, 0.32, -0.06, -0.06, muzzle.z * 0.5 + 0.2).rotation.y = 0.5;
+  const support = arms(g, 0.0, muzzle.z * 0.5);
   g.userData = { muzzle, mag: magMesh, magHome: magMesh ? magMesh.position.clone() : null, support };
   return g;
 }
@@ -128,10 +171,7 @@ function buildGun(i) {
     }
   }
   // Hands
-  part(g, glove, 0.07, 0.07, 0.09, 0.0, -0.06, 0.0);
-  const support = part(g, glove, 0.075, 0.06, 0.1, -0.01, -0.02, muzzle * 0.55);
-  part(g, skin, 0.06, 0.06, 0.3, 0.04, -0.1, 0.18).rotation.y = -0.2;
-  part(g, skin, 0.06, 0.06, 0.32, -0.06, -0.06, muzzle * 0.55 + 0.2).rotation.y = 0.5;
+  const support = arms(g, 0.0, muzzle * 0.55);
   g.userData = { ...g.userData, muzzle: new THREE.Vector3(0, 0.05, muzzle), mag: magMesh, magHome: magMesh ? magMesh.position.clone() : null, support };
   return g;
 }
@@ -143,8 +183,8 @@ function buildKnife() {
   g.add(blade);
   part(g, grip, 0.03, 0.04, 0.12, 0, 0, 0.0);
   part(g, metal, 0.06, 0.012, 0.02, 0, 0, -0.06);
-  part(g, glove, 0.07, 0.08, 0.1, 0, -0.01, 0.03);
-  part(g, skin, 0.06, 0.06, 0.3, 0.03, -0.04, 0.2);
+  hand(g, 0, -0.01, 0.02);
+  forearm(g, 0.02, -0.035, 0.06, -0.1);
   g.userData = { muzzle: new THREE.Vector3(0, 0, -0.3) };
   return g;
 }
@@ -152,12 +192,16 @@ function buildKnife() {
 export class ViewModel {
   constructor(renderer) {
     this.scene = new THREE.Scene();
-    if (renderer) { this.scene.environment = envMap(renderer); this.scene.environmentIntensity = 0.55; }
+    if (renderer) { this.scene.environment = envMap(renderer); this.scene.environmentIntensity = 0.7; }
     this.camera = new THREE.PerspectiveCamera(58, 1, 0.01, 10);
     this.scene.add(new THREE.HemisphereLight(0x8fa3c4, 0x2a2420, 1.0));
-    const key = new THREE.DirectionalLight(0xffe6c8, 1.4);
+    const key = new THREE.DirectionalLight(0xffe6c8, 2.0);
     key.position.set(0.5, 1, 0.6);
     this.scene.add(key);
+    // Cool rim light from behind and to the left, so edges catch light and the shape reads.
+    const rim = new THREE.DirectionalLight(0x9fb8ff, 0.9);
+    rim.position.set(-0.8, 0.5, -1.0);
+    this.scene.add(rim);
     this.muzzleLight = new THREE.PointLight(0xffb060, 0, 3, 2);
     this.scene.add(this.muzzleLight);
     this.root = new THREE.Group();
@@ -225,7 +269,7 @@ export class ViewModel {
     const bx = Math.sin(s.bobT) * 0.012 * bob * (adsK * 0.9 + 0.1) * (1 + s.sprint);
     const by = -Math.abs(Math.cos(s.bobT)) * 0.012 * bob * (adsK * 0.9 + 0.1) * (1 + s.sprint);
     const idle = Math.sin(performance.now() / 900) * 0.003;
-    const hip = new THREE.Vector3(0.17, -0.16, -0.56), aim = new THREE.Vector3(0, -0.073, -0.42);
+    const hip = new THREE.Vector3(0.19, -0.18, -0.6), aim = new THREE.Vector3(0, -0.073, -0.42);
     const pos = hip.lerp(aim, s.ads);
     pos.x += bx + s.swayX * adsK + s.sprint * -0.05;
     pos.y += by + idle + s.swayY * adsK - s.swap * 0.25 - s.land * 0.04 - (crouch ? 0.01 : 0) + s.sprint * -0.03;
