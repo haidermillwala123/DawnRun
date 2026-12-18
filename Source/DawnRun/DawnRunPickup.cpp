@@ -94,7 +94,9 @@ ADawnRunPickup::ADawnRunPickup()
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetCanEverAffectNavigation(false);
 	Mesh->SetRelativeScale3D(FVector(0.35f, 0.25f, 0.2f));
-	if (Cube.Succeeded()) { Mesh->SetStaticMesh(Cube.Object); }
+	if (Cube.Succeeded()) { BasicPickupMesh = Cube.Object; Mesh->SetStaticMesh(Cube.Object); }
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> Cooler(TEXT("/Game/Meshes/AAA/SM_AAA_CureCooler.SM_AAA_CureCooler"));
+	if (Cooler.Succeeded()) { CureCoolerMesh = Cooler.Object; }
 
 	Halo = MakeHalo(this, Trigger, Cylinder.Succeeded() ? Cylinder.Object : nullptr);
 	Glow = MakeGlowLight(this, Trigger);
@@ -151,12 +153,17 @@ const TCHAR* ADawnRunPickup::GetLabel() const
 void ADawnRunPickup::ApplyLook()
 {
 	const FLinearColor Color = GetGlowColor();
-	if (Type == EPickupType::Cure) { Mesh->SetRelativeScale3D(FVector(0.45f, 0.3f, 0.35f)); }
-	if (Type == EPickupType::Keycard) { Mesh->SetRelativeScale3D(FVector(0.3f, 0.02f, 0.2f)); }
-	// Ammo and medkits glow hardest: they are what players hunt for in the dark.
+	const bool bHasCooler = Type == EPickupType::Cure && CureCoolerMesh;
+	Mesh->SetStaticMesh(bHasCooler ? CureCoolerMesh.Get() : BasicPickupMesh.Get());
+	Mesh->EmptyOverrideMaterials();
+	if (bHasCooler) { Mesh->SetRelativeScale3D(FVector::OneVector); }
+	else if (Type == EPickupType::Cure) { Mesh->SetRelativeScale3D(FVector(0.45f, 0.3f, 0.35f)); }
+	else if (Type == EPickupType::Keycard) { Mesh->SetRelativeScale3D(FVector(0.3f, 0.02f, 0.2f)); }
+	else { Mesh->SetRelativeScale3D(FVector(0.35f, 0.25f, 0.2f)); }
+	// Don't wash out the modeled shell: leave the baked-in cyan latch emissive.
 	GlowStrength = (Type == EPickupType::Ammo || Type == EPickupType::Medkit) ? 7.f : 5.f;
-	GlowLight = (Type == EPickupType::Ammo || Type == EPickupType::Medkit) ? 3000.f : 2200.f;
-	GlowMID = Paint(Mesh, GlowMaterial, Color, GlowStrength);
+	GlowLight = bHasCooler ? 1050.f : ((Type == EPickupType::Ammo || Type == EPickupType::Medkit) ? 3000.f : 2200.f);
+	GlowMID = bHasCooler ? nullptr : Paint(Mesh, GlowMaterial, Color, GlowStrength);
 	Paint(Halo, GlowMaterial, Color, 1.5f);
 	Glow->SetLightColor(Color);
 	Glow->SetIntensity(GlowLight);
@@ -165,8 +172,9 @@ void ADawnRunPickup::ApplyLook()
 void ADawnRunPickup::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	Mesh->AddLocalRotation(FRotator(0.f, 90.f * DeltaSeconds, 0.f));
-	Mesh->SetRelativeLocation(FVector(0.f, 0.f, 10.f * FMath::Sin(GetWorld()->GetTimeSeconds() * 3.f)));
+	const bool bCase = Type == EPickupType::Cure && CureCoolerMesh;
+	Mesh->AddLocalRotation(FRotator(0.f, (bCase ? 28.f : 90.f) * DeltaSeconds, 0.f));
+	Mesh->SetRelativeLocation(FVector(0.f, 0.f, (bCase ? 3.f : 10.f) * FMath::Sin(GetWorld()->GetTimeSeconds() * 3.f)));
 
 	// Pulse the glow (cosmetic: skip on a dedicated server).
 	if (GetNetMode() != NM_DedicatedServer)

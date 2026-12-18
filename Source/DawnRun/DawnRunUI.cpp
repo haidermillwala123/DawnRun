@@ -83,7 +83,45 @@ UTexture2D* DawnRunUI::KeyArt()
 void DawnRunUI::CutsceneText(FName Id, FString& OutTitle, FString& OutBody)
 {
 	const FString S = Id.ToString();
-	if (S == TEXT("CS01"))
+	if (S == TEXT("CSSIntroHold") || S == TEXT("CSSIntroDoors"))
+	{
+		OutTitle = TEXT("01 / THE CRASH");
+		OutBody = S == TEXT("CSSIntroHold")
+			? TEXT("PROJECT TIDEWATER: A trial in Lab B3 started the outbreak.\nHarbor City General has the only cure sample. Get it out before sunrise.\nNEXT: Stay in the ring by the wreck until Dr. Vale makes radio contact.")
+			: TEXT("PROJECT TIDEWATER: A trial in Lab B3 started the outbreak.\nHarbor City General has the only cure sample. Get it out before sunrise.\nNEXT: Bring the whole standing squad to the marked hospital entrance.");
+	}
+	else if (S == TEXT("CSSKeySearch") || S == TEXT("CSSKeyDorsey"))
+	{
+		OutTitle = TEXT("02 / VALE'S CALL");
+		OutBody = S == TEXT("CSSKeyDorsey")
+			? TEXT("VALE: Dorsey turned, and he's still carrying the keycard that opens Lab B3.\nNEXT: Follow his marker, then collect the card he drops.")
+			: TEXT("VALE: Dorsey's card opens Lab B3. I marked the last place I saw him.\nNEXT: Go to the search marker and pick up the keycard.");
+	}
+	else if (S == TEXT("CSSLabSeal") || S == TEXT("CSSLabPower"))
+	{
+		OutTitle = TEXT("03 / LAB B3");
+		OutBody = S == TEXT("CSSLabPower")
+			? TEXT("The keycard got you in, but the cooler can't seal without power.\nNEXT: Hold F at the marked switch for three seconds, then go to Lab B3.")
+			: TEXT("The keycard got you in. The cooler needs time to seal the only cure sample.\nNEXT: Enter the marked zone in Lab B3 and stay inside until sealing finishes.");
+	}
+	else if (S == TEXT("CSSRoofLift") || S == TEXT("CSSRoofStairs"))
+	{
+		OutTitle = TEXT("04 / GET THE CURE OUT");
+		OutBody = S == TEXT("CSSRoofLift")
+			? TEXT("The cure is sealed. A helicopter is circling, but the stairs have collapsed.\nNEXT: Take the service lift with the cure carrier and reach the roof marker.")
+			: TEXT("The cure is sealed. A helicopter is circling, but the service lift is dead.\nNEXT: Take the exterior stairs with the cure carrier and reach the roof marker.");
+	}
+	else if (S == TEXT("CSSBoss"))
+	{
+		OutTitle = TEXT("05 / SUBJECT SEVEN");
+		OutBody = TEXT("PILOT: I can't land with Subject Seven on the pad. Clear it and I'll come down.\nNEXT: Break its armor, then target the exposed glowing back.");
+	}
+	else if (S == TEXT("CSSEscape"))
+	{
+		OutTitle = TEXT("06 / EXTRACTION");
+		OutBody = TEXT("PILOT: The roof is clear. I'm coming down. Don't leave the sample behind.\nNEXT: Get the squad and the cure inside the marked helipad ring.");
+	}
+	else if (S == TEXT("CS01"))
 	{
 		OutTitle = TEXT("PROJECT TIDEWATER");
 		OutBody = TEXT("Harbor City General, Lab B3. A secret trial.\nSubject Seven was the first to take the serum.\nBy morning, the city was screaming.");

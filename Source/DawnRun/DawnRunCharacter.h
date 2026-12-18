@@ -66,7 +66,7 @@ public:
 	// Local camera shake (stomps, slams, blasts). 1 = a big hit; it decays by itself.
 	void AddShake(float Amount) { ShakeAmount = FMath::Clamp(ShakeAmount + Amount, 0.f, 1.5f); }
 	bool IsSprinting() const { return bSprinting; }
-	void SetHasCure(bool bNew) { bHasCure = bNew; }
+	void SetHasCure(bool bNew);
 	void Respawn(const FVector& Where);
 	void ReduceCooldowns(float Seconds) { AbilityReadyTime -= Seconds; CurePulseReadyTime -= Seconds; }
 	float GetReviveProgress() const { return ReviveProgress; }
@@ -173,6 +173,9 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
 	TObjectPtr<UStaticMeshComponent> BodyMesh;
 
+	UPROPERTY(VisibleAnywhere, Category = "Visuals")
+	TObjectPtr<UStaticMeshComponent> CarriedCure;
+
 	// Seen by the owning player only.
 	UPROPERTY(VisibleAnywhere, Category = "DawnRun")
 	TObjectPtr<UStaticMeshComponent> GunMesh;
@@ -270,8 +273,11 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_Downed)
 	bool bDead = false;
 
-	UPROPERTY(Replicated)
+	UPROPERTY(ReplicatedUsing = OnRep_HasCure)
 	bool bHasCure = false;
+
+	UFUNCTION()
+	void OnRep_HasCure();
 
 	// All times below are server world time (GameState::GetServerWorldTimeSeconds on clients).
 	UPROPERTY(Replicated)
@@ -406,6 +412,7 @@ protected:
 
 	void SkipPressed();
 	void AskValePressed();
+	void MissionMapPressed();
 
 private:
 	void BuildInput();
@@ -456,6 +463,8 @@ private:
 	TObjectPtr<UInputAction> SkipAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> AskAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> MissionMapAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> PingAction;
 	UPROPERTY(Transient)

@@ -1,6 +1,7 @@
 #include "DawnRunAtmosphere.h"
 
 #include "DawnRunFX.h"
+#include "DawnRunGameState.h"
 #include "Components/AudioComponent.h"
 #include "Components/DecalComponent.h"
 #include "TimerManager.h"
@@ -12,6 +13,7 @@
 #include "Components/PostProcessComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/Light.h"
@@ -308,6 +310,8 @@ void ADawnRunAtmosphere::BeginPlay()
 	Current = this;
 
 	TuneScene();
+	bArtDirectionMap = GetWorld()->GetMapName().EndsWith(TEXT("L_Greybox"));
+	if (bArtDirectionMap) { AddArtDirectionPracticalLights(); CreateLabStations(); }
 
 	bool bAdditive = true;
 	if (UMaterialInterface* M = DustMaterial(bAdditive))
@@ -398,6 +402,153 @@ void ADawnRunAtmosphere::TuneScene()
 	}
 }
 
+void ADawnRunAtmosphere::AddArtDirectionPracticalLights()
+{
+	// The coordinates match Tools/build_greybox.py. These are small, shadowless accents, not
+	// replacement fixtures: the art pass must not block paths or add duties to the server.
+	struct FPractical { const TCHAR* Name; FVector Where; FColor Tint; float Intensity; float Radius; };
+	const FPractical Practicals[] = {
+		{ TEXT("Art_WreckAmber"), FVector(-6250, 150, 174), FColor(255, 171, 103), 420.f, 730.f },
+		{ TEXT("Art_EntryCyan"), FVector(-3900, 0, 322), FColor(122, 206, 255), 490.f, 810.f },
+		{ TEXT("Art_CorridorWest"), FVector(-2020, 0, 356), FColor(147, 218, 234), 250.f, 690.f },
+		{ TEXT("Art_LabNorth"), FVector(1010, 589, 338), FColor(119, 228, 206), 300.f, 680.f },
+		{ TEXT("Art_LabSouth"), FVector(1010, -589, 338), FColor(119, 228, 206), 300.f, 680.f },
+		{ TEXT("Art_RampAmber"), FVector(3930, -1500, 330), FColor(255, 191, 121), 295.f, 630.f },
+		{ TEXT("Art_LiftAmber"), FVector(3990, 1500, 330), FColor(255, 191, 121), 295.f, 630.f },
+		{ TEXT("Art_HelipadDawn"), FVector(7230, 0, 920), FColor(212, 199, 255), 465.f, 1020.f },
+	};
+	for (const FPractical& P : Practicals)
+	{
+		UPointLightComponent* Lamp = NewObject<UPointLightComponent>(this, FName(P.Name));
+		Lamp->SetupAttachment(RootComponent);
+		Lamp->SetMobility(EComponentMobility::Movable);
+		Lamp->SetRelativeLocation(P.Where - GetActorLocation());
+		Lamp->SetAttenuationRadius(P.Radius);
+		Lamp->SetIntensity(P.Intensity);
+		Lamp->SetLightColor(FLinearColor(P.Tint));
+		Lamp->SetCastShadows(false);
+		Lamp->SetVolumetricScatteringIntensity(0.f);
+		Lamp->RegisterComponent();
+	}
+
+	// Diegetic labels are placed just above confirmed openings, not in the way of movement.
+	struct FSign { FText Text; FVector Where; float Yaw; FColor Ink; };
+	const FColor Cyan(171, 226, 233);
+	const FColor Amber(255, 201, 134);
+	const FSign Signs[] = {
+		{ NSLOCTEXT("DawnRunArt", "Emergency", "EMERGENCY"), FVector(-4020, 0, 365), 180.f, Cyan },
+		{ NSLOCTEXT("DawnRunArt", "LabB3", "LAB B3"), FVector(1000, 280, 352), -90.f, Cyan },
+		{ NSLOCTEXT("DawnRunArt", "LabB3", "LAB B3"), FVector(1000, -280, 352), 90.f, Cyan },
+		{ NSLOCTEXT("DawnRunArt", "RoofAccess", "ROOF ACCESS"), FVector(3980, -1500, 363), 180.f, Amber },
+		{ NSLOCTEXT("DawnRunArt", "ServiceLift", "SERVICE LIFT"), FVector(3980, 1500, 363), 180.f, Amber },
+	};
+	for (const FSign& Spec : Signs)
+	{
+		UTextRenderComponent* Sign = NewObject<UTextRenderComponent>(this);
+		Sign->SetupAttachment(RootComponent);
+		Quiet(Sign);
+		Sign->SetRelativeLocationAndRotation(Spec.Where - GetActorLocation(), FRotator(0.f, Spec.Yaw, 0.f));
+		Sign->SetHorizontalAlignment(EHTA_Center);
+		Sign->SetVerticalAlignment(EVRTA_TextCenter);
+		Sign->SetWorldSize(26.f);
+		Sign->SetTextRenderColor(Spec.Ink);
+		Sign->SetText(Spec.Text);
+		Sign->RegisterComponent();
+	}
+}
+
+void ADawnRunAtmosphere::CreateLabStations()
+{
+	UStaticMesh* StationAsset = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Meshes/AAA/SM_AAA_LabSealStation.SM_AAA_LabSealStation"));
+	UStaticMesh* CaseAsset = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Meshes/AAA/SM_AAA_CureCooler.SM_AAA_CureCooler"));
+	if (!StationAsset || !CaseAsset) { return; }
+
+	const auto Prop = [this](UStaticMesh* Asset, USceneComponent* Parent, const FVector& Offset, FRotator Rotation)
+	{
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+		C->SetupAttachment(Parent);
+		Quiet(C);
+		C->SetStaticMesh(Asset);
+		C->SetRelativeLocationAndRotation(Offset, Rotation);
+		C->RegisterComponent();
+		return C;
+	};
+	// Put both alternatives along the back wall; neither covers the hold-zone marker or makes a nav obstacle.
+	for (int32 Side : { 1, -1 })
+	{
+		UStaticMeshComponent* Station = Prop(StationAsset, RootComponent, FVector(1735.f, 2332.f * Side, 0.f) - GetActorLocation(),
+			FRotator(0.f, Side > 0 ? 0.f : 180.f, 0.f));
+		UStaticMeshComponent* Cooler = Prop(CaseAsset, Station, FVector(0.f, -11.f, 114.f), FRotator::ZeroRotator);
+		Cooler->SetVisibility(false);
+
+		UTextRenderComponent* Readout = NewObject<UTextRenderComponent>(this);
+		Readout->SetupAttachment(Station);
+		Quiet(Readout);
+		Readout->SetRelativeLocationAndRotation(FVector(0.f, -16.f, 129.f), FRotator(0.f, -90.f, 0.f));
+		Readout->SetHorizontalAlignment(EHTA_Center);
+		Readout->SetVerticalAlignment(EVRTA_TextCenter);
+		Readout->SetWorldSize(6.f);
+		Readout->SetTextRenderColor(FColor(151, 239, 233));
+		Readout->RegisterComponent();
+		LabStations.Add({ Cooler, Readout, Side, INDEX_NONE });
+	}
+	UpdateLabStations();
+	UE_LOG(LogTemp, Display, TEXT("AAA lab stations ready: %d"), LabStations.Num());
+}
+
+void ADawnRunAtmosphere::UpdateLabStations()
+{
+	const ADawnRunGameState* GS = GetWorld()->GetGameState<ADawnRunGameState>();
+	for (FLabStationVisual& Station : LabStations)
+	{
+		const bool bActive = GS && GS->Phase == ERunPhase::Lab && GS->ObjectiveLocation.Y * Station.Side > 0.f;
+		const bool bPowerReady = bActive && (GS->MissionVersion == 0 || GS->bPowerOn);
+		const int32 Code = bPowerReady ? FMath::Clamp(FMath::RoundToInt(GS->HoldProgress * 100.f), 0, 100) : bActive ? -2 : -3;
+		if (Code == Station.DisplayState) { continue; }
+		if (Code == -2 || (Code >= 0 && Station.DisplayState < 0))
+		{
+			UE_LOG(LogTemp, Display, TEXT("AAA lab readout: %s"), bPowerReady ? TEXT("sealing") : TEXT("restore power"));
+		}
+		Station.DisplayState = Code;
+		if (UStaticMeshComponent* Cooler = Station.StagedCooler.Get()) { Cooler->SetVisibility(bActive); }
+		if (UTextRenderComponent* Readout = Station.Readout.Get())
+		{
+			Readout->SetText(Code >= 0 ? FText::Format(NSLOCTEXT("DawnRunArt", "SealPercent", "SEALING  {0}%"), FText::AsNumber(Code)) :
+				bActive ? NSLOCTEXT("DawnRunArt", "SealOffline", "RESTORE POWER") : NSLOCTEXT("DawnRunArt", "SealStandby", "LAB B3  /  STANDBY"));
+			Readout->SetTextRenderColor(Code == -2 ? FColor(255, 179, 96) : FColor(151, 239, 233));
+		}
+	}
+}
+
+void ADawnRunAtmosphere::TickArtDirection(float DeltaSeconds, const FVector& Feet)
+{
+	// Smooth local-camera looks: warm crash site, clinical sea-green lab, restrained violet dawn on the roof.
+	// Continuous falloffs avoid exposure cuts crossing a doorway; the lab stays legible under dim settings.
+	auto Area = [&Feet](const FVector2D& Centre, float Radius)
+	{
+		const float T = 1.f - FVector2D::Distance(FVector2D(Feet.X, Feet.Y), Centre) / Radius;
+		return FMath::SmoothStep(0.f, 0.55f, FMath::Clamp(T, 0.f, 1.f));
+	};
+	const float Crash = Area(FVector2D(-6200, 0), 1900.f);
+	const float Lab = FMath::Max(Area(FVector2D(1000, 1170), 1400.f), Area(FVector2D(1000, -1170), 1400.f));
+	const float Roof = Area(FVector2D(6880, 0), 2400.f) * FMath::SmoothStep(450.f, 660.f, static_cast<float>(Feet.Z));
+	ArtZoneBlend = FMath::VInterpTo(ArtZoneBlend, FVector(Crash, Lab, Roof), DeltaSeconds, 3.5f);
+	const float WreckW = ArtZoneBlend.X;
+	const float LabW = ArtZoneBlend.Y;
+	const float RoofW = ArtZoneBlend.Z;
+	FPostProcessSettings& S = Post->Settings;
+	S.ColorGainShadows = FVector4(.92f - .045f * LabW + .035f * RoofW,
+		.97f + .045f * LabW, 1.08f - .035f * WreckW + .02f * RoofW, 1.f);
+	S.ColorGainHighlights = FVector4(1.06f + .06f * WreckW + .055f * RoofW - .055f * LabW,
+		1.f + .035f * LabW, .92f - .045f * WreckW + .095f * RoofW + .045f * LabW, 1.f);
+	S.ColorContrast = FVector4(1.06f, 1.06f, 1.06f, 1.f);
+	S.BloomIntensity = .47f + .11f * WreckW + .09f * RoofW;
+	S.LensFlareIntensity = .18f + .09f * RoofW;
+	S.VignetteIntensity = .25f + .055f * WreckW;
+	S.FilmGrainIntensity = .13f;
+	S.SceneFringeIntensity = .12f;
+}
+
 void ADawnRunAtmosphere::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -412,9 +563,12 @@ void ADawnRunAtmosphere::Tick(float DeltaSeconds)
 	{
 		OutdoorCheck = 0.5f;
 		bOutdoors = IsOutdoors(Eye);
+		if (bArtDirectionMap) { UpdateLabStations(); }
 	}
 
-	TickWind(DeltaSeconds, Me->GetActorLocation());
+	const FVector Feet = Me->GetActorLocation();
+	if (bArtDirectionMap) { TickArtDirection(DeltaSeconds, Feet); }
+	TickWind(DeltaSeconds, Feet);
 	TickDust(DeltaSeconds, Eye, View);
 	TickFlicker(DeltaSeconds);
 }

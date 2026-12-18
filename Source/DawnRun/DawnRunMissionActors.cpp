@@ -219,17 +219,33 @@ ADawnRunHeli::ADawnRunHeli()
 	PrimaryActorTick.bCanEverTick = true;
 	bReplicates = true;
 	SetReplicatingMovement(true);
-	Body = MakeMesh(this, TEXT("Body"), TEXT("/Engine/BasicShapes/Cube.Cube"));
+	Body = MakeMesh(this, TEXT("Body"), TEXT("/Game/Meshes/AAA/SM_AAA_EvacAirframe.SM_AAA_EvacAirframe"));
 	RootComponent = Body;
 	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Body->SetCanEverAffectNavigation(false);
-	Body->SetRelativeScale3D(FVector(6.f, 2.4f, 2.2f));
-	Rotor = MakeMesh(this, TEXT("Rotor"), TEXT("/Engine/BasicShapes/Cube.Cube"));
+	Body->SetMobility(EComponentMobility::Movable);
+
+	Rotor = MakeMesh(this, TEXT("Rotor"), TEXT("/Game/Meshes/AAA/SM_AAA_EvacRotor.SM_AAA_EvacRotor"));
 	Rotor->SetupAttachment(Body);
 	Rotor->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	// Child scale is relative to the body's.
-	Rotor->SetRelativeLocation(FVector(0, 0, 70.f));
-	Rotor->SetRelativeScale3D(FVector(2.0f, 0.05f, 0.03f));
+	Rotor->SetCanEverAffectNavigation(false);
+	Rotor->SetCastShadow(false);
+	Rotor->SetMobility(EComponentMobility::Movable);
+	if (Body->GetStaticMesh() && Rotor->GetStaticMesh())
+	{
+		// The body origin and skid height are authored around the original landing path.
+		Rotor->SetRelativeLocation(FVector(0, 0, 142.f));
+	}
+	else
+	{
+		// A missing optional appearance asset never prevents extraction.
+		UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		Body->SetStaticMesh(Cube);
+		Body->SetRelativeScale3D(FVector(6.f, 2.4f, 2.2f));
+		Rotor->SetStaticMesh(Cube);
+		Rotor->SetRelativeLocation(FVector(0, 0, 70.f));
+		Rotor->SetRelativeScale3D(FVector(2.0f, 0.05f, 0.03f));
+	}
 }
 
 void ADawnRunHeli::Tick(float DeltaSeconds)

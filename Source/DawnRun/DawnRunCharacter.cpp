@@ -1,8 +1,10 @@
 #include "DawnRunCharacter.h"
 
+
 #include "DawnRunGameMode.h"
 #include "DawnRunZombie.h"
 #include "DawnRunGameState.h"
+#include "DawnRunHUD.h"
 #include "DawnRunPickup.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -55,6 +57,17 @@ ADawnRunCharacter::ADawnRunCharacter()
 	BodyMesh->SetCanEverAffectNavigation(false);
 	if (Cylinder.Succeeded()) { BodyMesh->SetStaticMesh(Cylinder.Object); }
 
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> Cooler(TEXT("/Game/Meshes/AAA/SM_AAA_CureCooler.SM_AAA_CureCooler"));
+	CarriedCure = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CarriedCure"));
+	CarriedCure->SetupAttachment(GetCapsuleComponent());
+	CarriedCure->SetRelativeLocation(FVector(-35.f, 0.f, 9.f));
+	CarriedCure->SetRelativeRotation(FRotator(8.f, 90.f, 0.f));
+	CarriedCure->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	CarriedCure->SetCanEverAffectNavigation(false);
+	CarriedCure->SetOwnerNoSee(true); // no obstruction in the first-person camera
+	CarriedCure->SetVisibility(false);
+	if (Cooler.Succeeded()) { CarriedCure->SetStaticMesh(Cooler.Object); }
+
 	GunMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("GunMesh"));
 	GunMesh->SetupAttachment(Camera);
 	GunMesh->SetRelativeLocation(FVector(40.f, 18.f, -18.f));
@@ -96,6 +109,19 @@ ADawnRunCharacter::ADawnRunCharacter()
 	PrimaryActorTick.bCanEverTick = true;
 	DefaultWalkSpeed = GetCharacterMovement()->MaxWalkSpeed;
 	Health = MaxHealth;
+}
+
+void ADawnRunCharacter::SetHasCure(bool bNew)
+{
+	if (bHasCure == bNew) { return; }
+	bHasCure = bNew;
+	OnRep_HasCure();
+}
+
+void ADawnRunCharacter::OnRep_HasCure()
+{
+	CarriedCure->SetVisibility(bHasCure && CarriedCure->GetStaticMesh() != nullptr);
+	if (bHasCure && CarriedCure->GetStaticMesh()) { UE_LOG(LogTemp, Display, TEXT("AAA cure cooler equipped")); }
 }
 
 void ADawnRunCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -150,6 +176,7 @@ void ADawnRunCharacter::BuildInput()
 	PassCureAction = NewObject<UInputAction>(this, TEXT("IA_PassCure"));
 	SkipAction = NewObject<UInputAction>(this, TEXT("IA_Skip"));
 	AskAction = NewObject<UInputAction>(this, TEXT("IA_AskVale"));
+	MissionMapAction = NewObject<UInputAction>(this, TEXT("IA_MissionMap"));
 	PingAction = NewObject<UInputAction>(this, TEXT("IA_Ping"));
 	UltAction = NewObject<UInputAction>(this, TEXT("IA_Ultimate"));
 	Slot1Action = NewObject<UInputAction>(this, TEXT("IA_Slot1"));
@@ -189,6 +216,7 @@ void ADawnRunCharacter::BuildInput()
 	MappingContext->MapKey(PassCureAction, EKeys::T);
 	MappingContext->MapKey(SkipAction, EKeys::Enter);
 	MappingContext->MapKey(AskAction, EKeys::H);
+	MappingContext->MapKey(MissionMapAction, EKeys::M);
 	MappingContext->MapKey(PingAction, EKeys::Z);
 	MappingContext->MapKey(PingAction, EKeys::MiddleMouseButton);
 	MappingContext->MapKey(UltAction, EKeys::X);
@@ -245,6 +273,7 @@ void ADawnRunCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	Input->BindAction(InteractAction, ETriggerEvent::Completed, this, &ADawnRunCharacter::InteractReleased);
 	Input->BindAction(SkipAction, ETriggerEvent::Started, this, &ADawnRunCharacter::SkipPressed);
 	Input->BindAction(AskAction, ETriggerEvent::Started, this, &ADawnRunCharacter::AskValePressed);
+	Input->BindAction(MissionMapAction, ETriggerEvent::Started, this, &ADawnRunCharacter::MissionMapPressed);
 	Input->BindAction(PingAction, ETriggerEvent::Started, this, &ADawnRunCharacter::PingPressed);
 	Input->BindAction(UltAction, ETriggerEvent::Started, this, &ADawnRunCharacter::UltPressed);
 	Input->BindAction(Slot1Action, ETriggerEvent::Started, this, &ADawnRunCharacter::SelectSlot1);
@@ -254,6 +283,14 @@ void ADawnRunCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	Input->BindAction(PickupAction, ETriggerEvent::Started, this, &ADawnRunCharacter::PickupPressed);
 	Input->BindAction(SprintAction, ETriggerEvent::Started, this, &ADawnRunCharacter::SprintPressed);
 	Input->BindAction(SprintAction, ETriggerEvent::Completed, this, &ADawnRunCharacter::SprintReleased);
+}
+
+void ADawnRunCharacter::MissionMapPressed()
+{
+	if (APlayerController* PC = Cast<APlayerController>(Controller); PC && PC->IsLocalController())
+	{
+		if (ADawnRunHUD* HUD = Cast<ADawnRunHUD>(PC->GetHUD())) { HUD->ToggleMissionMap(); }
+	}
 }
 
 void ADawnRunCharacter::Move(const FInputActionValue& Value)
@@ -535,6 +572,9 @@ void ADawnRunCharacter::DrawShot(const FVector& Start, const FVector& End, bool 
 float ADawnRunCharacter::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
 	if (!HasAuthority() || IsOut() || DamageAmount <= 0.f) { return 0.f; }
+	// Checkpoint cameras take control away, so a hazard cannot down a player during the briefing.
+	if (const ADawnRunGameState* GS = GetWorld()->GetGameState<ADawnRunGameState>(); GS
+		&& !GS->IsRunOver() && !GS->CutsceneId.IsNone()) { return 0.f; }
 
 	const float Applied = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
 	Health = FMath::Clamp(Health - Applied, 0.f, MaxHealth);

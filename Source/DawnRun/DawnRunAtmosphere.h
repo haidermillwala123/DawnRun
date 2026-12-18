@@ -7,6 +7,7 @@
 class UStaticMeshComponent;
 class UInstancedStaticMeshComponent;
 class UPostProcessComponent;
+class UTextRenderComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UAudioComponent;
@@ -109,6 +110,10 @@ protected:
 
 private:
 	void TuneScene();
+	void AddArtDirectionPracticalLights();
+	void TickArtDirection(float DeltaSeconds, const FVector& Feet);
+	void CreateLabStations();
+	void UpdateLabStations();
 	void TickDust(float DeltaSeconds, const FVector& Eye, const FRotator& View);
 	void TickWind(float DeltaSeconds, const FVector& Eye);
 	void TickFlicker(float DeltaSeconds);
@@ -129,6 +134,16 @@ private:
 	float OutdoorCheck = 0.f;
 	bool bOutdoors = false;
 	float WindVolume = 0.f;
+	FVector ArtZoneBlend = FVector::ZeroVector; // crash, Lab B3, rooftop
+	bool bArtDirectionMap = false;
+	struct FLabStationVisual
+	{
+		TWeakObjectPtr<UStaticMeshComponent> StagedCooler;
+		TWeakObjectPtr<UTextRenderComponent> Readout;
+		int32 Side = 1;
+		int32 DisplayState = INDEX_NONE;
+	};
+	TArray<FLabStationVisual> LabStations;
 
 	static TWeakObjectPtr<ADawnRunAtmosphere> Current;
 };

@@ -28,6 +28,10 @@ static TAutoConsoleVariable<FString> CVarDevView(TEXT("dawnrun.DevView"), TEXT("
 
 namespace
 {
+#if !UE_BUILD_SHIPPING
+	TAutoConsoleVariable<int32> CVarDevHoldBriefings(TEXT("dawnrun.DevHoldBriefings"), 0,
+		TEXT("QA: exercise the natural checkpoint pause while the scripted player advances the run."));
+#endif
 	bool DevMode() { return CVarDevAutoRun.GetValueOnGameThread() == 1; }
 
 	EHero ParseHero(const FString& S)
@@ -222,6 +226,7 @@ void ADawnRunGameMode::StartPlay()
 	if (Lab.IsValid()) { PowerSwitch = NearestMarker(EMarkerKind::PowerSwitch, Lab->GetActorLocation()); }
 
 	bStairsBlocked = FMath::RandBool();
+	GS->bRoofRouteUsesLift = bStairsBlocked;
 	if (ADawnRunMarker* Block = RollMarker(bStairsBlocked ? EMarkerKind::BlockStairs : EMarkerKind::BlockElevator))
 	{
 		GetWorld()->SpawnActor<ADawnRunBlocker>(Block->GetActorLocation(), Block->GetActorRotation());
@@ -282,7 +287,7 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 			UE_LOG(LogDawnRun, Log, TEXT("M2 version %d at %s"), GS->MissionVersion, *KeySpot->GetName());
 		}
 		PushAlert(bB ? TEXT("M2  DORSEY TURNED. HE HAS THE KEYCARD.") : TEXT("M2  FIND DORSEY'S KEYCARD"));
-		PlayCutscene(TEXT("CS03"), 8.f);
+		PlayCutscene(bB ? TEXT("CSSKeyDorsey") : TEXT("CSSKeySearch"), 8.f);
 		break;
 
 	case ERunPhase::SafeRoom1:
@@ -300,7 +305,7 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 		PowerProgress = 0.f;
 		GS->bPowerOn = false;
 		PushAlert(bB ? TEXT("M3  THE LAB HAS NO POWER. FIND THE SWITCH.") : TEXT("M3  DEFEND LAB B3 FOR 90 SECONDS"));
-		PlayCutscene(TEXT("CS04"), 8.f);
+		PlayCutscene(bB ? TEXT("CSSLabPower") : TEXT("CSSLabSeal"), 8.f);
 		break;
 
 	case ERunPhase::Roof:
@@ -315,6 +320,7 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 		}
 		if (Carrier) { Carrier->SetHasCure(true); }
 		PushAlert(bStairsBlocked ? TEXT("M4  STAIRWELL COLLAPSED. TAKE THE SERVICE LIFT.") : TEXT("M4  THE LIFT IS DEAD. TAKE THE STAIRS."));
+		PlayCutscene(bStairsBlocked ? TEXT("CSSRoofLift") : TEXT("CSSRoofStairs"), 8.f);
 		// The horde hears the lab doors open.
 		for (int32 i = 0; i < 6 && Players.Num() > 0; ++i) { SpawnZombie(Players[0]->GetActorLocation(), EZombieType::Walker); }
 		break;
@@ -337,8 +343,8 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 			Heli = GetWorld()->SpawnActor<ADawnRunHeli>(Helipad->GetActorLocation() + FVector(2500, 0, 2200), FRotator::ZeroRotator);
 			if (Heli.IsValid()) { Heli->Setup(Helipad->GetActorLocation()); }
 		}
-		// The boss arrival is an in-game moment, not a cutscene (GAME_DESIGN section 11).
-		ValeSay(TEXT("Something huge is on the roof... that's Subject Seven. Break its armor, then hit the back!"));
+		// Let the squad see why the pilot is circling before combat resumes.
+		PlayCutscene(TEXT("CSSBoss"), 7.f);
 		PushAlert(TEXT("M5  SUBJECT SEVEN. BREAK THE ARMOR, HIT THE BACK."));
 		break;
 
@@ -347,7 +353,8 @@ void ADawnRunGameMode::SetPhase(ERunPhase NewPhase)
 		for (TWeakObjectPtr<AActor>& V : Vents) { if (V.IsValid()) { V->Destroy(); } }
 		Vents.Reset();
 		GS->BossHealthPct = 0.f;
-		PushAlert(TEXT("SUBJECT SEVEN IS DOWN. GET ON THE HELICOPTER."));
+		PushAlert(TEXT("SUBJECT SEVEN IS DOWN. BRING THE SQUAD AND CURE TO THE HELIPAD."));
+		PlayCutscene(TEXT("CSSEscape"), 7.f);
 		break;
 
 	default:
@@ -376,6 +383,7 @@ void ADawnRunGameMode::RefreshObjective()
 		else { Where = Lab.Get(); bZone = true; }
 		break;
 	case ERunPhase::Roof:      Where = Roof.Get(); bZone = true; break;
+	case ERunPhase::Boss:      Where = BossSpot.Get(); break;
 	case ERunPhase::Escape:    Where = Helipad.Get(); bZone = true; break;
 	case ERunPhase::SafeRoom1:
 	case ERunPhase::SafeRoom2: Where = NearestMarker(EMarkerKind::SafeDrop, SquadCentre()); break;
@@ -539,21 +547,25 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 	if (!bIntroPlayed)
 	{
 		bIntroPlayed = true;
-		PlayCutscene(TEXT("CS01"), 7.f);
+		PlayCutscene(GS->MissionVersion == 1 ? TEXT("CSSIntroDoors") : TEXT("CSSIntroHold"), 9.f);
 	}
 
 	// Cutscenes pause the clock and freeze the horde; any player can skip them.
 	if (IsCutscenePlaying())
 	{
-		const bool bSkip = !SkipVoters.IsEmpty() || DevMode();
+		bool bAutoSkip = DevMode();
+#if !UE_BUILD_SHIPPING
+		bAutoSkip &= CVarDevHoldBriefings.GetValueOnGameThread() == 0;
+#endif
+		const bool bSkip = !SkipVoters.IsEmpty() || bAutoSkip;
 		if (bSkip || GS->GetServerWorldTimeSeconds() >= GS->CutsceneEnd)
 		{
-			// CS02 follows CS01.
-			const bool bChain = !bSkip && GS->CutsceneId == FName(TEXT("CS01"));
+			UE_LOG(LogDawnRun, Log, TEXT("Cinematic %s %s; dawn clock %.2f"), *GS->CutsceneId.ToString(),
+				bSkip ? TEXT("skipped") : TEXT("completed"), GS->SecondsToSunrise);
 			GS->CutsceneId = NAME_None;
 			SkipVoters.Reset();
 			GS->SkipVotes = 0;
-			if (bChain) { PlayCutscene(TEXT("CS02"), 7.f); return; }
+			GS->ForceNetUpdate();
 		}
 		else
 		{
@@ -575,7 +587,7 @@ void ADawnRunGameMode::Tick(float DeltaSeconds)
 	}
 
 	TickMission(DeltaSeconds, Players);
-	if (GS->IsRunOver()) { return; }
+	if (GS->IsRunOver() || IsCutscenePlaying()) { return; }
 	TickDirector(DeltaSeconds);
 
 	// Dev runs: hand player 1 a chosen gun and/or move them to a fixed view, once.
@@ -720,10 +732,23 @@ void ADawnRunGameMode::TickDev(float DeltaSeconds, const TArray<ADawnRunCharacte
 void ADawnRunGameMode::PlayCutscene(FName Id, float Seconds)
 {
 	ADawnRunGameState* GS = RunState();
+	if (Id.ToString().StartsWith(TEXT("CSS")))
+	{
+		// Don't take control away during a rescue or while the dropped cure can still expire.
+		if (GS->bCureDropped) { return; }
+		TArray<ADawnRunCharacter*> Players;
+		GetPlayers(Players);
+		for (const ADawnRunCharacter* P : Players)
+		{
+			if (P->IsDowned() || P->IsPinned()) { return; }
+		}
+	}
 	GS->CutsceneId = Id;
 	GS->CutsceneEnd = GS->GetServerWorldTimeSeconds() + Seconds;
 	GS->SkipVotes = 0;
 	SkipVoters.Reset();
+	GS->ForceNetUpdate();
+	UE_LOG(LogDawnRun, Log, TEXT("Cinematic %s started (%.1fs); dawn clock %.2f"), *Id.ToString(), Seconds, GS->SecondsToSunrise);
 }
 
 bool ADawnRunGameMode::IsCutscenePlaying() const

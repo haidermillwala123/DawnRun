@@ -12,6 +12,7 @@ class DAWNRUN_API ADawnRunGameState : public AGameStateBase
 	GENERATED_BODY()
 
 public:
+	virtual void BeginPlay() override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
@@ -20,6 +21,10 @@ public:
 	// Which of the two versions of the current mission was rolled (0 = A, 1 = B).
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
 	uint8 MissionVersion = 0;
+
+	// One roof route is blocked per run. Replicated for the mission map and checkpoint brief.
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")
+	bool bRoofRouteUsesLift = false;
 
 	// M3 version B: the power is on.
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "DawnRun")

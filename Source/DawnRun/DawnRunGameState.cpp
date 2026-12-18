@@ -1,12 +1,26 @@
 #include "DawnRunGameState.h"
+#include "DawnRunAtmosphere.h"
+#include "Engine/World.h"
 
 #include "Net/UnrealNetwork.h"
+
+void ADawnRunGameState::BeginPlay()
+{
+	Super::BeginPlay();
+	if (GetNetMode() == NM_DedicatedServer) { return; }
+	// World art belongs to the world, not to whether the HUD happened to draw this frame.
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.ObjectFlags |= RF_Transient;
+	GetWorld()->SpawnActor<ADawnRunAtmosphere>(ADawnRunAtmosphere::StaticClass(), FTransform::Identity, Params);
+}
 
 void ADawnRunGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ADawnRunGameState, Phase);
 	DOREPLIFETIME(ADawnRunGameState, MissionVersion);
+	DOREPLIFETIME(ADawnRunGameState, bRoofRouteUsesLift);
 	DOREPLIFETIME(ADawnRunGameState, bPowerOn);
 	DOREPLIFETIME(ADawnRunGameState, Difficulty);
 	DOREPLIFETIME(ADawnRunGameState, SecondsToSunrise);
@@ -57,7 +71,7 @@ FString ADawnRunGameState::GetMissionTitle() const
 {
 	switch (Phase)
 	{
-	case ERunPhase::CrashSite: return TEXT("M1  HOLD THE CRASH SITE");
+	case ERunPhase::CrashSite: return MissionVersion == 0 ? TEXT("M1  HOLD THE CRASH SITE") : TEXT("M1  REACH THE HOSPITAL");
 	case ERunPhase::Keycard:   return TEXT("M2  FIND THE KEYCARD");
 	case ERunPhase::SafeRoom1: return TEXT("SAFE ROOM");
 	case ERunPhase::Lab:       return TEXT("M3  SEAL THE CURE");
@@ -74,16 +88,16 @@ FString ADawnRunGameState::GetObjectiveText() const
 	if (bCureDropped) { return TEXT("THE CURE IS ON THE FLOOR - PICK IT UP"); }
 	switch (Phase)
 	{
-	case ERunPhase::CrashSite: return MissionVersion == 0 ? TEXT("STAND IN THE RING AT THE WRECK UNTIL VALE GETS THROUGH") : TEXT("FIGHT YOUR WAY TO THE HOSPITAL DOORS - EVERYONE");
-	case ERunPhase::Keycard:   return MissionVersion == 0 ? TEXT("SEARCH FOR DORSEY'S BODY AND HIS KEYCARD") : TEXT("DORSEY TURNED. KILL HIM AND TAKE THE KEYCARD");
+	case ERunPhase::CrashSite: return MissionVersion == 0 ? TEXT("HOLD INSIDE THE WRECK RING UNTIL VALE MAKES CONTACT") : TEXT("BRING EVERY STANDING SQUAD MEMBER TO THE HOSPITAL ENTRANCE");
+	case ERunPhase::Keycard:   return MissionVersion == 0 ? TEXT("FOLLOW THE SEARCH MARKER AND PICK UP DORSEY'S KEYCARD") : TEXT("FOLLOW DORSEY, THEN PICK UP THE KEYCARD HE DROPS");
 	case ERunPhase::Lab:
 		if (MissionVersion == 1 && !bPowerOn) { return TEXT("RESTORE POWER - HOLD F AT THE SWITCH"); }
-		return TEXT("STAND IN THE RING IN LAB B3 WHILE THE COOLER SEALS");
-	case ERunPhase::Roof:      return TEXT("GET THE CURE CARRIER INTO THE ROOF ZONE");
+		return TEXT("STAY INSIDE THE LAB B3 RING UNTIL THE COOLER SEALS");
+	case ERunPhase::Roof:      return bRoofRouteUsesLift ? TEXT("TAKE THE SERVICE LIFT WITH THE CURE CARRIER") : TEXT("TAKE THE STAIRS WITH THE CURE CARRIER");
 	case ERunPhase::SafeRoom1:
 	case ERunPhase::SafeRoom2: return TEXT("CATCH YOUR BREATH. RELOAD. HEAL. GRAB THE GUN.");
-	case ERunPhase::Boss:      return TEXT("KILL SUBJECT SEVEN - HIT THE GLOWING BACK");
-	case ERunPhase::Escape:    return TEXT("EVERYONE ONTO THE HELIPAD");
+	case ERunPhase::Boss:      return TEXT("DEFEAT SUBJECT SEVEN SO THE PILOT CAN LAND");
+	case ERunPhase::Escape:    return TEXT("BRING THE SQUAD AND THE CURE INTO THE HELIPAD RING");
 	case ERunPhase::Won:       return TEXT("EXTRACTED");
 	default:                   return TEXT("RUN LOST");
 	}

@@ -66,6 +66,11 @@ protected:
 
 private:
 	void ApplyLook();
+	// These two visuals share the existing, replicated pickup actor and overlap trigger.
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> BasicPickupMesh;
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> CureCoolerMesh;
 	float GlowStrength = 6.f;
 	float GlowLight = 2500.f;
 };

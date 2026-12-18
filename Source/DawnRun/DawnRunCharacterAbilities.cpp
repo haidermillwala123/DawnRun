@@ -303,12 +303,12 @@ void ADawnRunCharacter::Tick(float DeltaSeconds)
 		ShoveCharges = FMath::Min(3.f, ShoveCharges + DeltaSeconds / 2.5f);   // one shove back every 2.5 s
 	}
 
-	// Seen-once cutscenes: a card this player has already watched votes to skip by itself.
+	// Keep checkpoint briefs available every run. A returning teammate must not skip a new player’s briefing.
 	const ADawnRunGameState* GS = GetWorld()->GetGameState<ADawnRunGameState>();
 	if (IsLocallyControlled() && GS && GS->CutsceneId != LastCutsceneSeen)
 	{
 		LastCutsceneSeen = GS->CutsceneId;
-		if (!LastCutsceneSeen.IsNone())
+		if (!LastCutsceneSeen.IsNone() && !LastCutsceneSeen.ToString().StartsWith(TEXT("CSS")))
 		{
 			bool bSeen = false;
 			GConfig->GetBool(TEXT("DawnRun.SeenCutscenes"), *LastCutsceneSeen.ToString(), bSeen, GGameUserSettingsIni);
@@ -598,7 +598,7 @@ void ADawnRunCharacter::ServerPassCure_Implementation()
 		if (D < BestDist) { BestDist = D; Best = *It; }
 	}
 	if (!Best) { return; }
-	bHasCure = false;
+	SetHasCure(false);
 	Best->SetHasCure(true);
 	if (ADawnRunGameMode* GM = GetWorld()->GetAuthGameMode<ADawnRunGameMode>()) { GM->OnCurePassed(Best); }
 }

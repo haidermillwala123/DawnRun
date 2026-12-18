@@ -7,6 +7,10 @@
 #include "DawnRunBoss.h"
 #include "DawnRunPickup.h"
 #include "DawnRunGameState.h"
+#include "DawnRunMissionMap.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/Paths.h"
+#include "UnrealClient.h"
 #include "DawnRunUI.h"
 #include "DawnRunFX.h"
 #include "Engine/Texture2D.h"
@@ -30,6 +34,29 @@ namespace
 	const FLinearColor Good(0.35f, 1.f, 0.45f);
 	// Below the clock, its progress bar and the top-left objective: screen markers never cover them.
 	constexpr float MarkerTop = 150.f;
+
+#if !UE_BUILD_SHIPPING
+	TAutoConsoleVariable<int32> CVarGuidanceCapture(TEXT("dawnrun.DevGuidanceCapture"), 0,
+		TEXT("Development QA: 1 captures the opening briefing; 2 captures the map once the run begins; 3 captures the roof approach map."));
+#endif
+
+	// Roof geometry is fixed in L_Greybox. While below deck, direct the player through the
+	// central spine and the known open access, not diagonally through a wall to the roof ring.
+	FVector RoofWaypoint(const FVector& PlayerPos, bool bLift)
+	{
+		const double ExitY = bLift ? 1500. : -1500.;
+		if (PlayerPos.X >= 3960.) { return FVector(bLift ? 4400. : 5050., ExitY, 0.); }
+		if (PlayerPos.X >= 2000. && PlayerPos.Y * ExitY > 0. && FMath::Abs(PlayerPos.Y) > 345.)
+		{
+			return FVector(4015., ExitY, 0.);
+		}
+		if (FMath::Abs(PlayerPos.Y) > 340.)
+		{
+			const int32 RoomDoor = FMath::Clamp(FMath::RoundToInt((PlayerPos.X + 3000.) / 2000.), 0, 3);
+			return FVector(-3000. + 2000. * RoomDoor, (PlayerPos.Y > 0.) ? 140. : -140., 0.);
+		}
+		return FVector(3000., FMath::Sign(ExitY) * 405., 0.);
+	}
 
 	int32 MissionOfPhase(uint8 Phase)
 	{
@@ -107,30 +134,73 @@ bool ADawnRunHUD::DrawCards(ADawnRunGameState* GS, float W, float H)
 	const float CX = W * 0.5f;
 	const float SNow = GS->GetServerWorldTimeSeconds();
 
-	// Story cutscene: the level is on screen through the cinematic camera; letterbox and subtitles only.
+	// Staged in-engine checkpoint camera: story context and the next action remain readable together.
 	if (!GS->CutsceneId.IsNone() && SNow < GS->CutsceneEnd && IsStoryCutscene(GS->CutsceneId) && CineCam.IsValid())
 	{
-		const float Bar = H * 0.11f;
-		const float Age = SNow - CineStartS;
-		const float Fade = FMath::Clamp(Age / 0.6f, 0.f, 1.f) * FMath::Clamp((GS->CutsceneEnd - SNow) / 0.5f, 0.f, 1.f);
-		DrawRect(FLinearColor::Black, 0, 0, W, Bar);
-		DrawRect(FLinearColor::Black, 0, H - Bar, W, Bar);
+		const float Scale = FMath::Clamp(H / 900.f, 0.72f, 1.32f);
+		const float Top = 72.f * Scale;
+		const float Bottom = FMath::Max(H * 0.225f, 155.f * Scale);
+		const float Age = FMath::Max(0.f, SNow - CineStartS);
+		const float Fade = FMath::Clamp(Age / 0.38f, 0.f, 1.f);
+		const float Left = 36.f * Scale;
+		const float Base = H - Bottom;
+		DrawRect(FLinearColor(0.012f, 0.019f, 0.024f, 0.98f), 0, 0, W, Top);
+		DrawRect(FLinearColor(0.012f, 0.019f, 0.024f, 0.98f), 0, Base, W, Bottom);
+		DrawRect(WithAlpha(Amber, 0.85f), Left, Top - 12.f * Scale, 38.f * Scale, 2.f * Scale);
 		FString Title, Body;
 		DawnRunUI::CutsceneText(GS->CutsceneId, Title, Body);
-		Text(Title, 44.f, Bar * 0.5f - 12.f, WithAlpha(Amber, 0.85f * Fade), 1.f, false);
-		TArray<FString> Lines;
-		Body.ParseIntoArrayLines(Lines);
-		// One subtitle line at a time, paced over the shot.
-		if (Lines.Num() > 0)
+		Text(Title, Left, 13.f * Scale, WithAlpha(Amber, Fade), 2.1f * Scale, false);
+		float SkipW = 0.f, SkipH = 0.f;
+		const FString Skip = TEXT("DAWN CLOCK PAUSED   |   ENTER TO SKIP");
+		GetTextSize(Skip, SkipW, SkipH, GEngine->GetLargeFont(), 1.08f * Scale);
+		Text(Skip, W - Left - SkipW, 21.f * Scale, WithAlpha(OffWhite, 0.84f), 1.08f * Scale, false);
+
+		TArray<FString> Lines, Context;
+		FString Instruction;
+		Body.ParseIntoArrayLines(Lines, true);
+		for (const FString& Line : Lines)
 		{
-			const float Dur = FMath::Max(1.f, GS->CutsceneEnd - CineStartS);
-			const int32 Idx = FMath::Clamp(int32(Age / Dur * Lines.Num()), 0, Lines.Num() - 1);
-			Text(Lines[Idx], CX, H - Bar * 0.5f - 12.f, WithAlpha(OffWhite, Fade), 1.05f, true);
+			if (Line.StartsWith(TEXT("NEXT:"))) { Instruction = Line.Mid(5).TrimStartAndEnd(); }
+			else { Context.Add(Line); }
 		}
-		if (!GS->IsRunOver())
+		const float Span = FMath::Max(1.f, GS->CutsceneEnd - CineStartS);
+		const auto DrawWrapped = [&](const FString& S, float Y, float Scl, const FLinearColor& Ink)
 		{
-			Text(TEXT("ENTER  SKIP"), W - 44.f - 150.f, H - Bar * 0.5f - 8.f, FLinearColor(1, 1, 1, 0.4f), 0.65f, false);
+			TArray<FString> Words;
+			S.ParseIntoArray(Words, TEXT(" "), true);
+			FString Line;
+			for (const FString& Word : Words)
+			{
+				const FString Trial = Line.IsEmpty() ? Word : Line + TEXT(" ") + Word;
+				float TW = 0.f, TH = 0.f;
+				GetTextSize(Trial, TW, TH, GEngine->GetLargeFont(), Scl);
+				if (!Line.IsEmpty() && TW > W - 2.f * Left - 32.f * Scale)
+				{
+					Text(Line, CX, Y, WithAlpha(Ink, Fade), Scl, true);
+					Y += 26.f * Scale;
+					Line = Word;
+				}
+				else { Line = Trial; }
+			}
+			if (!Line.IsEmpty())
+			{
+				Text(Line, CX, Y, WithAlpha(Ink, Fade), Scl, true);
+				Y += 26.f * Scale;
+			}
+			return Y;
+		};
+		float BottomLine = Base + 17.f * Scale;
+		if (Context.Num() > 0)
+		{
+			const int32 Index = FMath::Clamp(int32(Age / Span * Context.Num()), 0, Context.Num() - 1);
+			BottomLine = DrawWrapped(Context[Index], BottomLine, 1.65f * Scale, OffWhite);
 		}
+		if (!Instruction.IsEmpty())
+		{
+			DrawWrapped(FString(TEXT("NEXT  /  ")) + Instruction, BottomLine + 8.f * Scale, 1.72f * Scale, Amber);
+		}
+		DrawRect(WithAlpha(Amber, 0.85f * Fade), Left, H - 13.f * Scale,
+			(W - 2.f * Left) * FMath::Clamp((GS->CutsceneEnd - SNow) / Span, 0.f, 1.f), 2.f * Scale);
 		return true;
 	}
 
@@ -201,6 +271,41 @@ bool ADawnRunHUD::DrawCards(ADawnRunGameState* GS, float W, float H)
 	return false;
 }
 
+void ADawnRunHUD::ToggleMissionMap()
+{
+	const ADawnRunGameState* GS = GetWorld()->GetGameState<ADawnRunGameState>();
+	if (GS && !GS->IsRunOver() && GS->CutsceneId.IsNone() && GetOwningPawn())
+	{
+		bMissionMapOpen = !bMissionMapOpen;
+	}
+}
+
+void ADawnRunHUD::EnsureLocalScene(ADawnRunCharacter* Me)
+{
+	if (!Atmosphere.IsValid() && Me)
+	{
+		for (TActorIterator<ADawnRunAtmosphere> It(GetWorld()); It; ++It) { Atmosphere = *It; }
+	}
+	if (!Atmosphere.IsValid() && Me)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Params.ObjectFlags |= RF_Transient;
+		Atmosphere = GetWorld()->SpawnActor<ADawnRunAtmosphere>(ADawnRunAtmosphere::StaticClass(), FTransform::Identity, Params);
+	}
+	if (!Props.IsValid() && Me)
+	{
+		for (TActorIterator<ADawnRunProps> It(GetWorld()); It; ++It) { Props = *It; }
+		if (!Props.IsValid())
+		{
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			Params.ObjectFlags |= RF_Transient;
+			Props = GetWorld()->SpawnActor<ADawnRunProps>(ADawnRunProps::StaticClass(), FTransform::Identity, Params);
+		}
+	}
+}
+
 void ADawnRunHUD::DrawHUD()
 {
 	Super::DrawHUD();
@@ -231,8 +336,40 @@ void ADawnRunHUD::DrawHUD()
 		if (Me->IsDowned()) { DrawRect(FLinearColor(0.25f, 0.f, 0.f, 0.35f), 0, 0, W, H); }
 	}
 
-	if (GS) { UpdateCinematic(GS, Me); }
-	if (GS && DrawCards(GS, W, H)) { return; }
+	if (GS)
+	{
+		EnsureLocalScene(Me);
+		UpdateCinematic(GS, Me);
+		UpdateBeacon(GS, Me);
+		if (!GS->CutsceneId.IsNone() || GS->IsRunOver()) { bMissionMapOpen = false; }
+		if (DrawCards(GS, W, H))
+		{
+#if !UE_BUILD_SHIPPING
+			if (!bDevGuidanceCaptured && CVarGuidanceCapture.GetValueOnGameThread() == 1 && CineCam.IsValid()
+				&& GS->GetServerWorldTimeSeconds() - CineStartS > 2.f)
+			{
+				bDevGuidanceCaptured = true;
+				FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("DawnRun-Checkpoint-QA.png"), true, false);
+			}
+#endif
+			return;
+		}
+#if !UE_BUILD_SHIPPING
+		const int32 CaptureView = CVarGuidanceCapture.GetValueOnGameThread();
+		if (!bDevGuidanceCaptured && Me && ((CaptureView == 2 && Now > 12.f) || (CaptureView == 3 && GS->Phase == ERunPhase::Roof)))
+		{
+			bMissionMapOpen = true;
+			bDevGuidanceCaptured = true;
+			const TCHAR* File = CaptureView == 3 ? TEXT("DawnRun-Roof-Map-QA.png") : TEXT("DawnRun-Mission-Map-QA.png");
+			FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / File, true, false);
+		}
+#endif
+		if (Me && bMissionMapOpen)
+		{
+			DawnRunMissionMap::Draw(*this, *Canvas, *GS, *Me);
+			return;
+		}
+	}
 	if (Me) { DrawDamagePops(Me); DrawHurtMarkers(Me, CX, CY); }
 
 	// Crosshair, with a hit marker (amber hit, red kill).
@@ -283,38 +420,23 @@ void ADawnRunHUD::DrawHUD()
 		}
 
 		// Objective marker: a pulsing diamond on screen, or an arrow on the screen edge when it is off-screen.
-		const FString Label = GS->GetObjectiveLabel();
+		FString Label = GS->GetObjectiveLabel();
 		if (!Label.IsEmpty() && Me && !FVector(GS->ObjectiveLocation).IsZero())
 		{
-			const FVector Obj = GS->ObjectiveLocation;
-			const bool bInZone = GS->ObjectiveRadius > 0.f && FVector::Dist2D(Me->GetActorLocation(), Obj) <= GS->ObjectiveRadius
-				&& FMath::Abs(Me->GetActorLocation().Z - Obj.Z) < 400.f;
+			const FVector PlayerPos = Me->GetActorLocation();
+			const bool bGroundApproach = GS->Phase == ERunPhase::Roof && !GS->bCureDropped && PlayerPos.Z < 490.f;
+			FVector Obj = GS->ObjectiveLocation;
+			if (bGroundApproach)
+			{
+				Obj = RoofWaypoint(PlayerPos, GS->bRoofRouteUsesLift);
+				Label = GS->bRoofRouteUsesLift ? TEXT("VIA SERVICE LIFT") : TEXT("VIA EXTERIOR STAIRS");
+			}
+			const bool bInZone = !bGroundApproach && GS->ObjectiveRadius > 0.f && FVector::Dist2D(PlayerPos, Obj) <= GS->ObjectiveRadius
+				&& FMath::Abs(PlayerPos.Z - Obj.Z) < 400.f;
 			const float Lift = GS->Phase == ERunPhase::Boss ? 320.f : 120.f;
 			ObjectiveMarker(Obj + FVector(0, 0, Lift), Label, GS->bCureDropped ? Ice : Amber, W, H, bInZone);
 		}
-		UpdateBeacon(GS, Me);
-		if (!Atmosphere.IsValid() && Me)
-		{
-			for (TActorIterator<ADawnRunAtmosphere> It(GetWorld()); It; ++It) { Atmosphere = *It; }
-		}
-		if (!Atmosphere.IsValid() && Me)
-		{
-			FActorSpawnParameters Params;
-			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			Params.ObjectFlags |= RF_Transient;
-			Atmosphere = GetWorld()->SpawnActor<ADawnRunAtmosphere>(ADawnRunAtmosphere::StaticClass(), FTransform::Identity, Params);
-		}
-		if (!Props.IsValid() && Me)
-		{
-			for (TActorIterator<ADawnRunProps> It(GetWorld()); It; ++It) { Props = *It; }
-			if (!Props.IsValid())
-			{
-				FActorSpawnParameters Params;
-				Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-				Params.ObjectFlags |= RF_Transient;
-				Props = GetWorld()->SpawnActor<ADawnRunProps>(ADawnRunProps::StaticClass(), FTransform::Identity, Params);
-			}
-		}
+
 		DrawObjectiveChange(GS, W, H);
 		if (Me) { DrawPickupTags(Me, W, H); }
 
@@ -576,6 +698,7 @@ float ADawnRunHUD::DrawObjectivePanel(ADawnRunGameState* GS, ADawnRunCharacter* 
 	const int32 Secs = FMath::CeilToInt(GS->SecondsToSunrise);
 	Text(FString::Printf(TEXT("%d:%02d"), Secs / 60, Secs % 60), CX, 16.f, Secs <= 60 ? Danger : WithAlpha(Amber, 0.9f), 1.1f, true);
 	Text(TEXT("TO SUNRISE"), CX, 42.f, FLinearColor(1, 1, 1, 0.35f), 0.6f, true);
+	Text(TEXT("M  MAP"), W - 93.f, 27.f, WithAlpha(OffWhite, 0.76f), 0.66f, false);
 
 	// Top left: mission, objective, and the live status only when it says something.
 	FLinearColor StatusColor = OffWhite;
@@ -632,7 +755,9 @@ FString ADawnRunHUD::StatusLine(ADawnRunGameState* GS, ADawnRunCharacter* Me, FL
 		if (Me && Me->HasCure())
 		{
 			OutColor = Ice;
-			return TEXT("YOU CARRY THE CURE - GET INTO THE RING ON THE ROOF   (G PULSE   T PASS)");
+			return Me->GetActorLocation().Z < 490.f
+				? (GS->bRoofRouteUsesLift ? TEXT("YOU HAVE THE CURE  /  STEP ONTO THE SERVICE LIFT") : TEXT("YOU HAVE THE CURE  /  TAKE THE EXTERIOR RAMP"))
+				: TEXT("YOU HAVE THE CURE  /  ENTER THE MARKED ROOFTOP RING");
 		}
 		for (TActorIterator<ADawnRunCharacter> It(GetWorld()); It; ++It)
 		{
@@ -801,7 +926,9 @@ void ADawnRunHUD::DrawPickupTags(ADawnRunCharacter* Me, float W, float H)
 
 void ADawnRunHUD::UpdateBeacon(ADawnRunGameState* GS, ADawnRunCharacter* Me)
 {
-	const bool bWanted = GS && Me && !GS->IsRunOver() && GS->CutsceneId.IsNone()
+	const bool bGroundApproach = GS && Me && GS->Phase == ERunPhase::Roof && !GS->bCureDropped
+		&& Me->GetActorLocation().Z < 490.f;
+	const bool bWanted = GS && Me && !bGroundApproach && !GS->IsRunOver() && GS->CutsceneId.IsNone()
 		&& !GS->GetObjectiveLabel().IsEmpty() && !FVector(GS->ObjectiveLocation).IsZero();
 	if (!bWanted)
 	{
@@ -876,6 +1003,12 @@ void ADawnRunHUD::DrawHurtMarkers(ADawnRunCharacter* Me, float CX, float CY)
 
 // ---------- Cinematic camera ----------
 
+void ADawnRunHUD::EndPlay(const EEndPlayReason::Type Reason)
+{
+	EndCinematic();
+	Super::EndPlay(Reason);
+}
+
 void ADawnRunHUD::EndCinematic()
 {
 	if (APlayerController* PC = PlayerOwner)
@@ -885,7 +1018,7 @@ void ADawnRunHUD::EndCinematic()
 	}
 	for (const TWeakObjectPtr<UPrimitiveComponent>& C : CineHidden) { if (C.IsValid()) { C->SetVisibility(true); } }
 	CineHidden.Reset();
-	if (CineCam.IsValid()) { CineCam->Destroy(); }
+	if (CineCam.IsValid()) { CineCam->SetLifeSpan(0.5f); }
 	CineCam.Reset();
 	CineId = NAME_None;
 }
@@ -911,42 +1044,54 @@ void ADawnRunHUD::UpdateCinematic(ADawnRunGameState* GS, ADawnRunCharacter* Me)
 		Cam->GetCameraComponent()->bConstrainAspectRatio = false;
 		CineCam = Cam;
 
-		// Plan the shot from where the player stands and where the objective is.
+		// Each location gets a short cut rather than a long camera orbit through hospital walls.
 		const FVector Pl = Me->GetActorLocation();
 		const FVector Fwd = FRotator(0.f, PlayerOwner->GetControlRotation().Yaw, 0.f).Vector();
-		const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd);
-		FVector Obj = GS->ObjectiveLocation;
-		if (Obj.IsZero() || FVector::Dist(Obj, Pl) > 5000.f) { Obj = Pl + (Obj.IsZero() ? Fwd : (Obj - Pl).GetSafeNormal2D()) * 1500.f; }
-		CineLook = Obj + FVector(0, 0, 90.f);
-		const FVector ToObj = (CineLook - Pl).GetSafeNormal2D();
+		const FVector Eye = Me->GetPawnViewLocation();
 		const FString Id = CineId.ToString();
-		const FVector Eye = Pl + FVector(0, 0, 64.f);
-		if (Id == TEXT("CS01"))
+		FVector Obj = GS->ObjectiveLocation;
+		if (Obj.IsNearlyZero()) { Obj = Pl + Fwd * 550.f; }
+		FVector Ahead = (Obj - Pl).GetSafeNormal2D();
+		if (Ahead.IsNearlyZero()) { Ahead = Fwd; }
+		const FVector Right = FVector::CrossProduct(FVector::UpVector, Ahead);
+		if (Id.StartsWith(TEXT("CSSIntro")) || Id == TEXT("CS01") || Id == TEXT("CS02"))
 		{
-			// Opening: crane down from high over the crash site to your own eye line, facing the way in.
+			CineLook = Obj + FVector(0, 0, 105.f);
 			CineAnchor = Eye;
-			CineFrom = Pl - ToObj * 650.f + Right * 200.f + FVector(0, 0, 850.f);
-			CineTo = Eye - ToObj * 120.f + FVector(0, 0, 20.f);
+			CineFrom = Eye - Ahead * 300.f + Right * 78.f + FVector(0, 0, 238.f);
+			CineTo = Eye - Ahead * 50.f + FVector(0, 0, 38.f);
 		}
-		else if (Id == TEXT("CS02"))
+		else if (Id.StartsWith(TEXT("CSSRoof")))
 		{
-			// A slow push from your eye line toward where the squad has to go.
-			CineAnchor = Eye;
-			CineFrom = Eye - ToObj * 120.f + FVector(0, 0, 20.f);
-			CineTo = Eye + ToObj * 260.f;
+			const float DoorY = GS->bRoofRouteUsesLift ? 1500.f : -1500.f;
+			CineLook = FVector(4015.f, DoorY, 182.f);
+			CineAnchor = FVector(3740.f, DoorY, 159.f);
+			CineFrom = FVector(3525.f, DoorY - 112.f, 182.f);
+			CineTo = FVector(3700.f, DoorY - 35.f, 163.f);
+		}
+		else if (Id == TEXT("CSSBoss") || Id == TEXT("CSSEscape"))
+		{
+			CineLook = Obj + FVector(0, 0, 90.f);
+			CineAnchor = CineLook;
+			CineFrom = CineLook - Ahead * 680.f + Right * 170.f + FVector(0, 0, 165.f);
+			CineTo = CineLook - Ahead * 490.f + Right * 110.f + FVector(0, 0, 85.f);
 		}
 		else
 		{
-			// A new area or encounter: a slow orbit round the objective.
-			CineAnchor = CineLook;
-			const FVector Away = (Pl - CineLook).GetSafeNormal2D();
-			CineFrom = CineLook + Away * 900.f + FVector(0, 0, 380.f);
-			CineTo = CineLook + Away.RotateAngleAxis(55.f, FVector::UpVector) * 750.f + FVector(0, 0, 260.f);
+			// Indoors, face into the objective room from its corridor side. Constrain shot height
+			// and distance; the visibility sweep below prevents filming from the wrong side of a wall.
+			const FVector IntoRoom = FMath::Abs(Obj.Y) > 400.f ? FVector(0, FMath::Sign(Obj.Y), 0) : Ahead;
+			const FVector Across = FVector::CrossProduct(FVector::UpVector, IntoRoom);
+			CineLook = Obj + FVector(0, 0, 115.f);
+			CineAnchor = CineLook - IntoRoom * 75.f;
+			CineFrom = CineLook - IntoRoom * 415.f - Across * 95.f + FVector(0, 0, 54.f);
+			CineTo = CineLook - IntoRoom * 260.f + Across * 45.f + FVector(0, 0, 23.f);
 		}
+
 		TArray<UPrimitiveComponent*> Parts;
 		Me->GetComponents<UPrimitiveComponent>(Parts);
 		for (UPrimitiveComponent* C : Parts) { if (C->IsVisible()) { C->SetVisibility(false); CineHidden.Add(C); } }
-		PlayerOwner->SetViewTargetWithBlend(Cam, 0.6f, VTBlend_Cubic);
+		PlayerOwner->SetViewTarget(Cam);
 		if (!bCineInputLocked) { PlayerOwner->SetIgnoreMoveInput(true); PlayerOwner->SetIgnoreLookInput(true); bCineInputLocked = true; }
 	}
 

@@ -12,6 +12,7 @@ class DAWNRUN_API ADawnRunHUD : public AHUD
 
 public:
 	virtual void DrawHUD() override;
+	void ToggleMissionMap();
 
 private:
 	void Text(const FString& S, float X, float Y, const FLinearColor& Color, float Scale, bool bCenter);
@@ -38,6 +39,8 @@ private:
 	// Story cutscenes are filmed in the level: a local camera flies a short shot (crane, push-in or orbit
 	// on the objective) while the HUD draws letterbox bars and subtitles. Control returns when it ends.
 	void UpdateCinematic(class ADawnRunGameState* GS, class ADawnRunCharacter* Me);
+	void EnsureLocalScene(class ADawnRunCharacter* Me);
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	void EndCinematic();
 	static bool IsStoryCutscene(FName Id) { return Id.ToString().StartsWith(TEXT("CS")); }
 	TWeakObjectPtr<class ACameraActor> CineCam;
@@ -45,6 +48,10 @@ private:
 	float CineStartS = 0.f;
 	FVector CineAnchor = FVector::ZeroVector, CineLook = FVector::ZeroVector, CineFrom = FVector::ZeroVector, CineTo = FVector::ZeroVector;
 	bool bCineInputLocked = false;
+	bool bMissionMapOpen = false;
+#if !UE_BUILD_SHIPPING
+	bool bDevGuidanceCaptured = false;
+#endif
 	// Your own body (placeholder puppet) is hidden on this screen while the camera films from your eye line.
 	TArray<TWeakObjectPtr<class UPrimitiveComponent>> CineHidden;
 	double DeathSlowAt = -1.0;
